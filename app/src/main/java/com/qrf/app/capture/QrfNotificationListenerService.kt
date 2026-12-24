@@ -15,6 +15,7 @@ import com.qrf.app.QrfApplication
 import com.qrf.app.domain.parser.NotificationInput
 import com.qrf.app.domain.parser.StyleMessage
 import com.qrf.app.domain.triage.DeletionDetector
+import com.qrf.app.ui.widget.SojournerWidgetProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -74,6 +75,17 @@ class QrfNotificationListenerService : NotificationListenerService() {
                     // Hard invariant: only dismiss the original OS notification after DB commit succeeds.
                     if (outcome.cancelOriginalOsNotification) {
                         cancelNotification(sbnKey)
+                    }
+                    if (outcome.postQrfVipAlert) {
+                        container.alertNotifier.postVipAlert(
+                            conversationId = outcome.vipConversationId,
+                            title = outcome.vipTitle.orEmpty(),
+                            body = outcome.vipBody.orEmpty(),
+                            sourceBadge = outcome.vipSourceBadge
+                        )
+                    }
+                    if (outcome.insertedCount > 0 && !container.preferences.settings.value.appLockEnabled) {
+                        SojournerWidgetProvider.refreshAll(applicationContext)
                     }
                 }
             } catch (ce: CancellationException) {

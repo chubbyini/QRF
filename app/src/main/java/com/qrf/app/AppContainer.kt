@@ -3,6 +3,7 @@ package com.qrf.app
 import android.content.Context
 import com.qrf.app.capture.InMemoryReplyCache
 import com.qrf.app.capture.NotificationHealthMonitor
+import com.qrf.app.capture.QrfAlertNotifier
 import com.qrf.app.capture.SmsReplyGateway
 import com.qrf.app.data.db.CallDao
 import com.qrf.app.data.db.ConversationDao
@@ -40,6 +41,7 @@ class AppContainer(context: Context) {
 
     val backgroundScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val replyCache: InMemoryReplyCache = InMemoryReplyCache()
+    val alertNotifier: QrfAlertNotifier = QrfAlertNotifier(appContext, preferences)
     val notificationHealthMonitor: NotificationHealthMonitor = NotificationHealthMonitor(appContext)
     val messageRepository: MessageRepository by lazy {
         MessageRepository(database = database, preferences = preferences)

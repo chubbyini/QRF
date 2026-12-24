@@ -33,7 +33,11 @@ data class IngestOutcome(
     val postQrfVipAlert: Boolean,
     val redactLockscreen: Boolean,
     val skipped: Boolean,
-    val deletedCount: Int = 0
+    val deletedCount: Int = 0,
+    val vipConversationId: Long? = null,
+    val vipTitle: String? = null,
+    val vipBody: String? = null,
+    val vipSourceBadge: String? = null
 )
 
 internal interface MessagePersistence {
@@ -364,6 +368,10 @@ class MessageRepository internal constructor(
             var duplicateCount = 0
             var deletedCount = 0
             var postQrfVipAlert = false
+            var vipConversationId: Long? = null
+            var vipTitle: String? = null
+            var vipBody: String? = null
+            var vipSourceBadge: String? = null
             var hasDeliverableMessages = false
             var allShouldCancel = true
 
@@ -474,6 +482,12 @@ class MessageRepository internal constructor(
                         insertedCount++
                         if (decision.postQrfVipAlert) {
                             postQrfVipAlert = true
+                            if (vipTitle == null) {
+                                vipConversationId = conversationId
+                                vipTitle = parsed.threadTitle
+                                vipBody = parsed.text
+                                vipSourceBadge = account.badge
+                            }
                         }
                         val nextLastMessageAt = maxOf(currentConv?.lastMessageAt ?: parsed.sentAt, parsed.sentAt)
                         persistence.updateConversationAfterMessage(
@@ -504,7 +518,11 @@ class MessageRepository internal constructor(
                 postQrfVipAlert = postQrfVipAlert,
                 redactLockscreen = settings.appLockEnabled,
                 skipped = false,
-                deletedCount = deletedCount
+                deletedCount = deletedCount,
+                vipConversationId = vipConversationId,
+                vipTitle = vipTitle,
+                vipBody = vipBody,
+                vipSourceBadge = vipSourceBadge
             )
         }
         recordProcessedDeletionMarkers(newlyProcessedDeletionMarkers)
