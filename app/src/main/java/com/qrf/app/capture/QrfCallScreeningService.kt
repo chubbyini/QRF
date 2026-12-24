@@ -10,8 +10,10 @@ import com.qrf.app.domain.model.CallDecision
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -37,53 +39,53 @@ class QrfCallScreeningService : CallScreeningService() {
         }
 
         val container = app.container
-        val callRepository = container.callRepository
-        val smsReplyGateway = container.smsReplyGateway
         val rawNumber = extractRawNumber(callDetails)
         val calledAtMs = System.currentTimeMillis()
 
+        // IMPORTANT: Do NOT touch container.callRepository or container.smsReplyGateway here.
+        // Accessing callRepository triggers lazy Keystore/SQLCipher initialization, which must
+        // execute on Dispatchers.IO inside the fail-open timeout and exception guard.
         screenWithFailOpenGuard(
             scope = container.backgroundScope,
             timeoutMs = SCREEN_TIMEOUT_MS,
-            evaluate = { callRepository.screenCall(rawNumber = rawNumber, nowMs = calledAtMs) },
+            evaluate = { container.callRepository.screenCall(rawNumber = rawNumber, nowMs = calledAtMs) },
             decisionOf = { it.result.decision },
             onRespond = { decision ->
                 respondToCall(callDetails, toCallResponse(decision))
             },
             onAccepted = { outcome ->
                 container.backgroundScope.launch {
+                    val callRepository = container.callRepository
                     var logged = false
                     try {
                         val logId = callRepository.recordScreenedCall(outcome)
                         logged = true
-                        if (outcome.reservedAutoSms && outcome.normalizedNumber != null) {
-                            smsReplyGateway.sendAsync(
+                        val slotToken = outcome.autoSmsSlotToken
+                        if (slotToken != null && outcome.normalizedNumber != null) {
+                            container.smsReplyGateway.sendAsync(
                                 normalizedNumber = outcome.normalizedNumber,
                                 message = outcome.autoSmsTemplate
                             ) { sent ->
                                 container.backgroundScope.launch {
-                                    callRepository.completeAutoSmsAttempt(
-                                        logId = logId,
-                                        normalizedNumber = outcome.normalizedNumber,
-                                        reservedAtMs = outcome.calledAtMs,
-                                        sent = sent
-                                    )
+                                    runCatching {
+                                        callRepository.completeAutoSmsAttempt(
+                                            logId = logId,
+                                            normalizedNumber = outcome.normalizedNumber,
+                                            reservedAtMs = outcome.calledAtMs,
+                                            slotToken = slotToken,
+                                            sent = sent
+                                        )
+                                    }
                                 }
                             }
                         }
                     } catch (ce: CancellationException) {
+                        withContext(NonCancellable) {
+                            cleanupPostScreenFailure(callRepository, outcome, logged)
+                        }
                         throw ce
                     } catch (e: Exception) {
-                        if (!logged) {
-                            callRepository.releaseReservations(outcome)
-                        } else if (outcome.reservedAutoSms && outcome.normalizedNumber != null) {
-                            callRepository.completeAutoSmsAttempt(
-                                logId = -1L,
-                                normalizedNumber = outcome.normalizedNumber,
-                                reservedAtMs = outcome.calledAtMs,
-                                sent = false
-                            )
-                        }
+                        cleanupPostScreenFailure(callRepository, outcome, logged)
                         if (isDebuggable) {
                             Log.w(TAG, "Post-screen logging/SMS failed: ${e.javaClass.simpleName}")
                         }
@@ -91,7 +93,9 @@ class QrfCallScreeningService : CallScreeningService() {
                 }
             },
             onLateResult = { outcome ->
-                callRepository.releaseReservations(outcome)
+                container.backgroundScope.launch {
+                    runCatching { container.callRepository.releaseReservations(outcome) }
+                }
             },
             onFailOpen = { err ->
                 if (isDebuggable && err != null) {
@@ -99,7 +103,7 @@ class QrfCallScreeningService : CallScreeningService() {
                 }
                 container.backgroundScope.launch {
                     runCatching {
-                        callRepository.recordFailOpenCall(
+                        container.callRepository.recordFailOpenCall(
                             rawNumber = rawNumber,
                             calledAtMs = calledAtMs
                         )
@@ -107,6 +111,29 @@ class QrfCallScreeningService : CallScreeningService() {
                 }
             }
         )
+    }
+
+    private suspend fun cleanupPostScreenFailure(
+        callRepository: com.qrf.app.data.repo.CallRepository,
+        outcome: com.qrf.app.data.repo.CallScreenOutcome,
+        logged: Boolean
+    ) {
+        if (!logged) {
+            runCatching { callRepository.releaseReservations(outcome) }
+            return
+        }
+        val slotToken = outcome.autoSmsSlotToken
+        if (slotToken != null && outcome.normalizedNumber != null) {
+            runCatching {
+                callRepository.completeAutoSmsAttempt(
+                    logId = -1L,
+                    normalizedNumber = outcome.normalizedNumber,
+                    reservedAtMs = outcome.calledAtMs,
+                    slotToken = slotToken,
+                    sent = false
+                )
+            }
+        }
     }
 
     private fun extractRawNumber(callDetails: Call.Details): String? =
@@ -162,8 +189,8 @@ class QrfCallScreeningService : CallScreeningService() {
             val watchdogJob = scope.launch(Dispatchers.Default) {
                 delay(timeoutMs)
                 if (responded.compareAndSet(false, true)) {
-                    onRespond(CallDecision.FAIL_OPEN)
-                    onFailOpen(null)
+                    val respondErr = runCatching { onRespond(CallDecision.FAIL_OPEN) }.exceptionOrNull()
+                    onFailOpen(respondErr)
                 }
             }
 
@@ -172,22 +199,27 @@ class QrfCallScreeningService : CallScreeningService() {
                     val outcome = evaluate()
                     if (responded.compareAndSet(false, true)) {
                         watchdogJob.cancel()
-                        onRespond(decisionOf(outcome))
-                        onAccepted(outcome)
+                        val respondErr = runCatching { onRespond(decisionOf(outcome)) }.exceptionOrNull()
+                        if (respondErr != null) {
+                            onLateResult(outcome)
+                            onFailOpen(respondErr)
+                        } else {
+                            onAccepted(outcome)
+                        }
                     } else {
                         onLateResult(outcome)
                     }
                 } catch (ce: CancellationException) {
                     if (responded.compareAndSet(false, true)) {
                         watchdogJob.cancel()
-                        onRespond(CallDecision.FAIL_OPEN)
+                        runCatching { onRespond(CallDecision.FAIL_OPEN) }
                         onFailOpen(ce)
                     }
                     throw ce
                 } catch (t: Throwable) {
                     if (responded.compareAndSet(false, true)) {
                         watchdogJob.cancel()
-                        onRespond(CallDecision.FAIL_OPEN)
+                        runCatching { onRespond(CallDecision.FAIL_OPEN) }
                         onFailOpen(t)
                     }
                 }

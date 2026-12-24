@@ -17,7 +17,8 @@ import com.qrf.app.domain.model.CallDecision
 import com.qrf.app.domain.model.CallListType
 import com.qrf.app.domain.model.CallMode
 import kotlinx.coroutines.flow.Flow
-import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.atomic.AtomicLong
 
 data class CallScreeningSnapshot(
@@ -34,8 +35,11 @@ data class CallScreenOutcome(
     val result: ScreenResult,
     val autoSmsTemplate: String,
     val pendingCallToken: Long?,
+    val autoSmsSlotToken: Long?
+) {
     val reservedAutoSms: Boolean
-)
+        get() = autoSmsSlotToken != null
+}
 
 internal interface CallPersistence {
     suspend fun getAllEntries(): List<CallEntryEntity>
@@ -97,20 +101,27 @@ class CallRepository internal constructor(
     )
 
     private data class PendingCall(val token: Long, val timestampMs: Long)
+    private data class AutoSmsSlot(val token: Long, val timestampMs: Long)
 
     @Volatile
     private var cachedSnapshot: CallScreeningSnapshot? = null
 
-    private val pendingLock = Any()
+    private val snapshotMutex = Mutex()
+    private val callStateMutex = Mutex()
     private val tokenGenerator = AtomicLong(0L)
     private val inFlightCalls = HashMap<String, MutableList<PendingCall>>()
-    private val inFlightAutoSms = ConcurrentHashMap<String, Long>()
+    private val inFlightAutoSms = HashMap<String, MutableList<AutoSmsSlot>>()
+    private val lastSentAtCache = HashMap<String, Long>()
 
     fun observeEntries(): Flow<List<CallEntryEntity>> = persistence.observeEntries()
 
     fun observeCallLog(): Flow<List<CallLogEntity>> = persistence.observeCallLog()
 
-    suspend fun refreshSnapshot(): CallScreeningSnapshot {
+    suspend fun refreshSnapshot(): CallScreeningSnapshot = snapshotMutex.withLock {
+        refreshSnapshotLocked()
+    }
+
+    private suspend fun refreshSnapshotLocked(): CallScreeningSnapshot {
         val entries = persistence.getAllEntries()
         val allow = LinkedHashSet<String>()
         val block = LinkedHashMap<String, Boolean>()
@@ -133,22 +144,27 @@ class CallRepository internal constructor(
         rejectInsteadOfSilence: Boolean = false
     ): Long? {
         val normalized = PhoneNormalizer.normalize(rawNumber) ?: return null
-        val rowId = persistence.insertEntryIgnore(
-            CallEntryEntity(
-                normalizedNumber = normalized,
-                displayName = displayName.trim().ifBlank { normalized },
-                listType = listType,
-                rejectInsteadOfSilence = rejectInsteadOfSilence,
-                createdAt = clockMs()
+        val rowId = snapshotMutex.withLock {
+            val inserted = persistence.insertEntryIgnore(
+                CallEntryEntity(
+                    normalizedNumber = normalized,
+                    displayName = displayName.trim().ifBlank { normalized },
+                    listType = listType,
+                    rejectInsteadOfSilence = rejectInsteadOfSilence,
+                    createdAt = clockMs()
+                )
             )
-        )
-        refreshSnapshot()
+            refreshSnapshotLocked()
+            inserted
+        }
         return if (rowId != -1L) rowId else null
     }
 
     suspend fun deleteEntry(id: Long) {
-        persistence.deleteEntryById(id)
-        refreshSnapshot()
+        snapshotMutex.withLock {
+            persistence.deleteEntryById(id)
+            refreshSnapshotLocked()
+        }
     }
 
     suspend fun screenCall(
@@ -159,85 +175,77 @@ class CallRepository internal constructor(
         val snapshot = cachedSnapshot ?: refreshSnapshot()
         val normalized = PhoneNormalizer.normalize(rawNumber)
 
-        val recentTimestamps = if (normalized != null && settings.repeatCallerConfig.enabled) {
-            val windowMs = settings.repeatCallerConfig.windowMinutes.coerceAtLeast(1).toLong() * MILLIS_PER_MINUTE
-            val dbTimestamps = persistence.getRecentNonBlockedCallTimestamps(normalized, nowMs - windowMs)
-            val pendingTimestamps = synchronized(pendingLock) {
-                inFlightCalls[normalized]?.map { it.timestampMs }.orEmpty()
-            }
-            if (pendingTimestamps.isEmpty()) dbTimestamps else dbTimestamps + pendingTimestamps
-        } else {
-            emptyList()
-        }
-
-        val lastAutoSmsDb = if (normalized != null && settings.autoSmsConfig.enabled) {
-            persistence.getLastAutoSmsSentAt(normalized)
-        } else {
-            null
-        }
-        val lastAutoSmsEffective = maxTimestamp(lastAutoSmsDb, normalized?.let { inFlightAutoSms[it] })
-
         // Only pay Contacts IPC on the hot screening path when saved contacts affect the decision.
+        // Keep it outside callStateMutex so IPC latency never blocks unrelated concurrent calls.
         val contactName = if (settings.allowAllSavedContacts && !rawNumber.isNullOrBlank() && normalized != null) {
             runCatching { contactLookup(rawNumber) }.getOrNull()
         } else {
             null
         }
 
-        val evaluated = CallScreener.evaluate(
-            rawNumber = rawNumber,
-            nowMs = nowMs,
-            mode = settings.callMode,
-            allowEntries = snapshot.allowEntries,
-            blockEntries = snapshot.blockEntries,
-            isSavedContact = contactName != null,
-            allowAllSavedContacts = settings.allowAllSavedContacts,
-            recentNonBlockedCallTimestampsMs = recentTimestamps,
-            lastAutoSmsSentAtMs = lastAutoSmsEffective,
-            repeatConfig = settings.repeatCallerConfig,
-            autoSmsConfig = settings.autoSmsConfig,
-            defaultRejectInsteadOfSilence = settings.rejectInsteadOfSilenceDefault
-        )
-
-        val isBlocked = normalized != null && normalized in snapshot.blockEntries
-        val pendingToken = if (normalized != null && !isBlocked) {
-            val token = tokenGenerator.incrementAndGet()
-            synchronized(pendingLock) {
-                inFlightCalls.getOrPut(normalized) { mutableListOf() }.add(PendingCall(token, nowMs))
+        return callStateMutex.withLock {
+            val recentTimestamps = if (normalized != null && settings.repeatCallerConfig.enabled) {
+                val windowMs = settings.repeatCallerConfig.windowMinutes.coerceAtLeast(1).toLong() * MILLIS_PER_MINUTE
+                val dbTimestamps = persistence.getRecentNonBlockedCallTimestamps(normalized, nowMs - windowMs)
+                val pendingTimestamps = inFlightCalls[normalized]?.map { it.timestampMs }.orEmpty()
+                if (pendingTimestamps.isEmpty()) dbTimestamps else dbTimestamps + pendingTimestamps
+            } else {
+                emptyList()
             }
-            token
-        } else {
-            null
-        }
 
-        val reservedAutoSms = if (evaluated.shouldSendAutoSms && normalized != null) {
-            tryReserveAutoSms(
-                normalizedNumber = normalized,
+            val lastAutoSmsEffective = if (normalized != null && settings.autoSmsConfig.enabled) {
+                val dbLast = persistence.getLastAutoSmsSentAt(normalized)
+                val cachedLast = lastSentAtCache[normalized]
+                val inFlightMax = inFlightAutoSms[normalized]?.maxOfOrNull { it.timestampMs }
+                maxTimestamp(maxTimestamp(dbLast, cachedLast), inFlightMax)
+            } else {
+                null
+            }
+
+            val evaluated = CallScreener.evaluate(
+                rawNumber = rawNumber,
                 nowMs = nowMs,
-                lastAutoSmsDbMs = lastAutoSmsDb,
-                cooldownMinutes = settings.autoSmsConfig.cooldownMinutes
+                mode = settings.callMode,
+                allowEntries = snapshot.allowEntries,
+                blockEntries = snapshot.blockEntries,
+                isSavedContact = contactName != null,
+                allowAllSavedContacts = settings.allowAllSavedContacts,
+                recentNonBlockedCallTimestampsMs = recentTimestamps,
+                lastAutoSmsSentAtMs = lastAutoSmsEffective,
+                repeatConfig = settings.repeatCallerConfig,
+                autoSmsConfig = settings.autoSmsConfig,
+                defaultRejectInsteadOfSilence = settings.rejectInsteadOfSilenceDefault
             )
-        } else {
-            false
-        }
 
-        val finalResult = if (evaluated.shouldSendAutoSms && !reservedAutoSms) {
-            evaluated.copy(shouldSendAutoSms = false)
-        } else {
-            evaluated
-        }
+            val isBlocked = normalized != null && normalized in snapshot.blockEntries
+            val pendingToken = if (normalized != null && !isBlocked) {
+                val token = tokenGenerator.incrementAndGet()
+                inFlightCalls.getOrPut(normalized) { mutableListOf() }.add(PendingCall(token, nowMs))
+                token
+            } else {
+                null
+            }
 
-        return CallScreenOutcome(
-            normalizedNumber = normalized,
-            rawNumber = rawNumber,
-            contactName = contactName,
-            calledAtMs = nowMs,
-            callMode = settings.callMode,
-            result = finalResult,
-            autoSmsTemplate = settings.autoSmsConfig.template,
-            pendingCallToken = pendingToken,
-            reservedAutoSms = reservedAutoSms
-        )
+            val autoSmsSlotToken = if (evaluated.shouldSendAutoSms && normalized != null) {
+                val slotToken = tokenGenerator.incrementAndGet()
+                inFlightAutoSms.getOrPut(normalized) { mutableListOf() }.add(AutoSmsSlot(slotToken, nowMs))
+                slotToken
+            } else {
+                null
+            }
+
+            CallScreenOutcome(
+                normalizedNumber = normalized,
+                rawNumber = rawNumber,
+                contactName = contactName,
+                calledAtMs = nowMs,
+                callMode = settings.callMode,
+                result = evaluated,
+                autoSmsTemplate = settings.autoSmsConfig.template,
+                pendingCallToken = pendingToken,
+                autoSmsSlotToken = autoSmsSlotToken
+            )
+        }
     }
 
     suspend fun recordScreenedCall(outcome: CallScreenOutcome): Long {
@@ -246,20 +254,22 @@ class CallRepository internal constructor(
         } else {
             null
         }
-        return try {
-            persistence.insertLog(
-                CallLogEntity(
-                    normalizedNumber = outcome.normalizedNumber,
-                    rawNumber = outcome.rawNumber,
-                    contactName = resolvedName,
-                    calledAt = outcome.calledAtMs,
-                    callMode = outcome.callMode,
-                    decision = outcome.result.decision,
-                    autoSmsSent = false
+        return callStateMutex.withLock {
+            try {
+                persistence.insertLog(
+                    CallLogEntity(
+                        normalizedNumber = outcome.normalizedNumber,
+                        rawNumber = outcome.rawNumber,
+                        contactName = resolvedName,
+                        calledAt = outcome.calledAtMs,
+                        callMode = outcome.callMode,
+                        decision = outcome.result.decision,
+                        autoSmsSent = false
+                    )
                 )
-            )
-        } finally {
-            removePendingCallToken(outcome.normalizedNumber, outcome.pendingCallToken)
+            } finally {
+                removePendingCallTokenLocked(outcome.normalizedNumber, outcome.pendingCallToken)
+            }
         }
     }
 
@@ -290,54 +300,45 @@ class CallRepository internal constructor(
         logId: Long,
         normalizedNumber: String,
         reservedAtMs: Long,
+        slotToken: Long,
         sent: Boolean
     ) {
-        try {
-            if (sent) {
-                persistence.updateLogAutoSmsSent(logId, true)
+        callStateMutex.withLock {
+            try {
+                if (sent) {
+                    lastSentAtCache[normalizedNumber] = maxTimestamp(lastSentAtCache[normalizedNumber], reservedAtMs) ?: reservedAtMs
+                    if (logId > 0L) {
+                        persistence.updateLogAutoSmsSent(logId, true)
+                    }
+                }
+            } finally {
+                removeAutoSmsSlotLocked(normalizedNumber, slotToken)
             }
-        } finally {
-            inFlightAutoSms.remove(normalizedNumber, reservedAtMs)
         }
     }
 
-    fun releaseReservations(outcome: CallScreenOutcome) {
-        removePendingCallToken(outcome.normalizedNumber, outcome.pendingCallToken)
-        if (outcome.reservedAutoSms && outcome.normalizedNumber != null) {
-            inFlightAutoSms.remove(outcome.normalizedNumber, outcome.calledAtMs)
+    suspend fun releaseReservations(outcome: CallScreenOutcome) {
+        callStateMutex.withLock {
+            removePendingCallTokenLocked(outcome.normalizedNumber, outcome.pendingCallToken)
+            removeAutoSmsSlotLocked(outcome.normalizedNumber, outcome.autoSmsSlotToken)
         }
     }
 
-    private fun removePendingCallToken(normalizedNumber: String?, token: Long?) {
+    private fun removePendingCallTokenLocked(normalizedNumber: String?, token: Long?) {
         if (normalizedNumber == null || token == null) return
-        synchronized(pendingLock) {
-            val list = inFlightCalls[normalizedNumber] ?: return
-            list.removeAll { it.token == token }
-            if (list.isEmpty()) {
-                inFlightCalls.remove(normalizedNumber)
-            }
+        val list = inFlightCalls[normalizedNumber] ?: return
+        list.removeAll { it.token == token }
+        if (list.isEmpty()) {
+            inFlightCalls.remove(normalizedNumber)
         }
     }
 
-    private fun tryReserveAutoSms(
-        normalizedNumber: String,
-        nowMs: Long,
-        lastAutoSmsDbMs: Long?,
-        cooldownMinutes: Int
-    ): Boolean {
-        val cooldownMs = cooldownMinutes.coerceAtLeast(0).toLong() * MILLIS_PER_MINUTE
-        while (true) {
-            val existing = inFlightAutoSms[normalizedNumber]
-            val effectiveLast = maxTimestamp(lastAutoSmsDbMs, existing)
-            if (effectiveLast != null && cooldownMs > 0L && (nowMs - effectiveLast) < cooldownMs) {
-                return false
-            }
-            val succeeded = if (existing == null) {
-                inFlightAutoSms.putIfAbsent(normalizedNumber, nowMs) == null
-            } else {
-                inFlightAutoSms.replace(normalizedNumber, existing, nowMs)
-            }
-            if (succeeded) return true
+    private fun removeAutoSmsSlotLocked(normalizedNumber: String?, token: Long?) {
+        if (normalizedNumber == null || token == null) return
+        val list = inFlightAutoSms[normalizedNumber] ?: return
+        list.removeAll { it.token == token }
+        if (list.isEmpty()) {
+            inFlightAutoSms.remove(normalizedNumber)
         }
     }
 

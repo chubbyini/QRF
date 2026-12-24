@@ -12,10 +12,14 @@ import com.qrf.app.domain.model.CallDecision
 import com.qrf.app.domain.model.CallListType
 import com.qrf.app.domain.model.CallMode
 import com.qrf.app.domain.model.RepeatCallerConfig
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -112,7 +116,13 @@ class CallRepositoryTest {
 
         // Simulate failed send: reservation is cleared so retry is allowed.
         val firstLogId = repository.recordScreenedCall(first)
-        repository.completeAutoSmsAttempt(firstLogId, "+2348012345678", nowMs, sent = false)
+        repository.completeAutoSmsAttempt(
+            logId = firstLogId,
+            normalizedNumber = "+2348012345678",
+            reservedAtMs = nowMs,
+            slotToken = first.autoSmsSlotToken!!,
+            sent = false
+        )
         assertFalse(persistence.logs.first { it.id == firstLogId }.autoSmsSent)
 
         val retry = repository.screenCall("+2348012345678", nowMs + 10_000L)
@@ -120,12 +130,109 @@ class CallRepositoryTest {
         assertTrue(retry.reservedAutoSms)
 
         val retryLogId = repository.recordScreenedCall(retry)
-        repository.completeAutoSmsAttempt(retryLogId, "+2348012345678", nowMs + 10_000L, sent = true)
+        repository.completeAutoSmsAttempt(
+            logId = retryLogId,
+            normalizedNumber = "+2348012345678",
+            reservedAtMs = nowMs + 10_000L,
+            slotToken = retry.autoSmsSlotToken!!,
+            sent = true
+        )
         assertTrue(persistence.logs.first { it.id == retryLogId }.autoSmsSent)
 
         // After persisted send=true, cooldown is enforced from DB.
         val cooledDown = repository.screenCall("+2348012345678", nowMs + 60_000L)
         assertFalse(cooledDown.result.shouldSendAutoSms)
+    }
+
+    @Test
+    fun `recordScreenedCall and screenCall do not double count while insertLog is in flight`() = runTest {
+        preferences.callMode = CallMode.ALLOW_LIST_ONLY
+        preferences.repeatCallerConfig = RepeatCallerConfig(enabled = true, thresholdCalls = 5, windowMinutes = 15)
+
+        val firstThree = (1..3).map { idx ->
+            repository.screenCall("+2348012345678", nowMs + idx * 1_000L)
+        }
+        val insertStarted = CompletableDeferred<Unit>()
+        val allowInsertReturn = CompletableDeferred<Unit>()
+        persistence.onInsertLog = {
+            if (!insertStarted.isCompleted) {
+                insertStarted.complete(Unit)
+                allowInsertReturn.await()
+            }
+        }
+
+        // Start committing call #1; block right after it is added to persistence.logs but before returning.
+        val commitJob = launch { repository.recordScreenedCall(firstThree[0]) }
+        insertStarted.await()
+
+        // Concurrent screenCall must wait for commit+token removal, seeing exactly 3 calls (not 4).
+        val fourthCheck = async { repository.screenCall("+2348012345678", nowMs + 4_000L) }
+        allowInsertReturn.complete(Unit)
+        commitJob.join()
+
+        assertEquals(CallDecision.SILENCED, fourthCheck.await().result.decision)
+    }
+
+    @Test
+    fun `auto-sms zero cooldown uses unique slot tokens and lastSentAtCache survives db update failure`() = runTest {
+        preferences.autoSmsConfig = AutoSmsConfig(enabled = true, template = "On call", cooldownMinutes = 0)
+        val first = repository.screenCall("+2348012345678", nowMs)
+        val second = repository.screenCall("+2348012345678", nowMs)
+        assertTrue(first.reservedAutoSms)
+        assertTrue(second.reservedAutoSms)
+        assertTrue(first.autoSmsSlotToken != second.autoSmsSlotToken)
+
+        val firstLogId = repository.recordScreenedCall(first)
+        // Simulate DB update failure on sent=true: cache still remembers sent time once cooldown > 0.
+        persistence.failUpdateAutoSmsSent = true
+        runCatching {
+            repository.completeAutoSmsAttempt(
+                logId = firstLogId,
+                normalizedNumber = "+2348012345678",
+                reservedAtMs = nowMs,
+                slotToken = first.autoSmsSlotToken!!,
+                sent = true
+            )
+        }
+
+        // Second slot is still isolated and not cleared by first slot completion.
+        preferences.autoSmsConfig = AutoSmsConfig(enabled = true, template = "On call", cooldownMinutes = 30)
+        val cooledByCache = repository.screenCall("+2348012345678", nowMs + 5_000L)
+        assertFalse(cooledByCache.result.shouldSendAutoSms)
+
+        // Completing second slot with sent=false releases only second slot; cache still enforces cooldown.
+        val secondLogId = repository.recordScreenedCall(second)
+        repository.completeAutoSmsAttempt(
+            logId = secondLogId,
+            normalizedNumber = "+2348012345678",
+            reservedAtMs = nowMs,
+            slotToken = second.autoSmsSlotToken!!,
+            sent = false
+        )
+        val stillCooledByCache = repository.screenCall("+2348012345678", nowMs + 6_000L)
+        assertFalse(stillCooledByCache.result.shouldSendAutoSms)
+    }
+
+    @Test
+    fun `concurrent refreshSnapshot calls serialize cleanly and reflect latest entry`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val getAllCalls = AtomicInteger(0)
+        persistence.onGetAllEntries = {
+            if (getAllCalls.incrementAndGet() == 1) {
+                gate.await()
+            }
+        }
+
+        val slowRefresh = async { repository.refreshSnapshot() }
+        val addJob = async {
+            repository.addEntry("+2348012345678", "Ada", CallListType.ALLOW)
+        }
+        gate.complete(Unit)
+        slowRefresh.await()
+        addJob.await()
+
+        val outcome = repository.screenCall("+2348012345678", nowMs)
+        assertEquals(CallDecision.ALLOWED_ALLOWLIST, outcome.result.decision)
     }
 
     @Test
@@ -163,10 +270,16 @@ class CallRepositoryTest {
         private var nextLogId = 1L
         val entries = mutableListOf<CallEntryEntity>()
         val logs = mutableListOf<CallLogEntity>()
+        var onInsertLog: (suspend () -> Unit)? = null
+        var onGetAllEntries: (suspend () -> Unit)? = null
+        var failUpdateAutoSmsSent: Boolean = false
         private val entriesFlow = MutableStateFlow<List<CallEntryEntity>>(emptyList())
         private val logsFlow = MutableStateFlow<List<CallLogEntity>>(emptyList())
 
-        override suspend fun getAllEntries(): List<CallEntryEntity> = entries.toList()
+        override suspend fun getAllEntries(): List<CallEntryEntity> {
+            onGetAllEntries?.invoke()
+            return entries.toList()
+        }
 
         override suspend fun insertEntryIgnore(entry: CallEntryEntity): Long {
             if (entries.any { it.normalizedNumber == entry.normalizedNumber && it.listType == entry.listType }) {
@@ -189,10 +302,14 @@ class CallRepositoryTest {
             val id = nextLogId++
             logs += entry.copy(id = id)
             logsFlow.value = logs.toList()
+            onInsertLog?.invoke()
             return id
         }
 
         override suspend fun updateLogAutoSmsSent(id: Long, autoSmsSent: Boolean) {
+            if (failUpdateAutoSmsSent) {
+                throw IllegalStateException("db update failed")
+            }
             val idx = logs.indexOfFirst { it.id == id }
             if (idx >= 0) {
                 logs[idx] = logs[idx].copy(autoSmsSent = autoSmsSent)
