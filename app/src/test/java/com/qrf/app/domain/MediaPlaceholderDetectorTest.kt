@@ -38,6 +38,7 @@ class MediaPlaceholderDetectorTest {
         assertEquals(listOf(MediaTag.AUDIO), MediaPlaceholderDetector.detect("🎵 Audio (1:05)"))
         assertEquals(listOf(MediaTag.LINK), MediaPlaceholderDetector.detect("See https://example.com/status"))
         assertEquals(listOf(MediaTag.LINK), MediaPlaceholderDetector.detect("Mirror: http://intranet.local/docs"))
+        assertEquals(listOf(MediaTag.LINK), MediaPlaceholderDetector.detect("Visit www.example.com"))
     }
 
     @Test
@@ -61,6 +62,10 @@ class MediaPlaceholderDetectorTest {
         assertTrue(MediaPlaceholderDetector.detect("Did you watch the video from yesterday?").isEmpty())
         assertTrue(MediaPlaceholderDetector.detect("The audio sounded fine on the call").isEmpty())
         assertTrue(MediaPlaceholderDetector.detect("Review the document before 5pm").isEmpty())
+        assertTrue(MediaPlaceholderDetector.detect("awww...").isEmpty())
+        assertTrue(MediaPlaceholderDetector.detect("ewww...").isEmpty())
+        assertTrue(MediaPlaceholderDetector.detect("www...").isEmpty())
+        assertTrue(MediaPlaceholderDetector.detect("awww.so").isEmpty())
     }
 
     @Test

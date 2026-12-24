@@ -1541,7 +1541,7 @@ private fun CountryCodeDialog(
                 Text("Leave blank to auto-detect from SIM/network (currently $effectiveCountryCode), or enter + followed by 1–3 digits.")
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(presets) { preset ->
-                        val selected = (normalized ?: "") == preset
+                        val selected = normalized == preset
                         FilterChip(
                             selected = selected,
                             onClick = { input = preset },

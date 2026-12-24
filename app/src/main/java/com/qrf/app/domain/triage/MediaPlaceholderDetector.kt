@@ -19,7 +19,10 @@ enum class MediaTag(val label: String) {
  * Returns deduplicated [MediaTag] values in canonical enum order without modifying message text.
  */
 object MediaPlaceholderDetector {
-    private val URL_REGEX = Regex("(?:https?://|www\\.)\\S+", RegexOption.IGNORE_CASE)
+    private val URL_REGEX = Regex(
+        "(?:^|[\\s(\\[<\"'])(?:https?://\\S+|www\\.[^\\s.]+\\.[^\\s.]+\\S*)",
+        RegexOption.IGNORE_CASE
+    )
     private val WHITESPACE_REGEX = Regex("\\s+")
     private val DURATION_OR_META_SUFFIX_REGEX = Regex("\\s*(?:\\([^)]*\\)|·\\s*.+)$")
     private val LEADING_NON_ALNUM_REGEX = Regex("^[^\\p{L}\\p{N}]+")
