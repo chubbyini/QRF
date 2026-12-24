@@ -14,11 +14,15 @@ import android.util.Log
 import com.qrf.app.QrfApplication
 import com.qrf.app.domain.parser.NotificationInput
 import com.qrf.app.domain.parser.StyleMessage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Production notification capture service. Converts incoming OS notifications into
@@ -28,7 +32,9 @@ import kotlinx.coroutines.launch
  */
 class QrfNotificationListenerService : NotificationListenerService() {
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    private val ingestMutex = Mutex()
 
     private val isDebuggable: Boolean
         get() = ((applicationInfo?.flags ?: 0) and ApplicationInfo.FLAG_DEBUGGABLE) != 0
@@ -57,19 +63,23 @@ class QrfNotificationListenerService : NotificationListenerService() {
 
         serviceScope.launch {
             try {
-                val outcome = container.messageRepository.ingestNotification(input)
-                if (replyAction != null && outcome.sourceAccountId != null) {
-                    for (threadKey in outcome.threadKeys) {
-                        container.replyCache.put(outcome.sourceAccountId, threadKey, replyAction)
+                ingestMutex.withLock {
+                    val outcome = container.messageRepository.ingestNotification(input)
+                    if (replyAction != null && outcome.sourceAccountId != null) {
+                        for (threadKey in outcome.threadKeys) {
+                            container.replyCache.put(outcome.sourceAccountId, threadKey, replyAction)
+                        }
+                    }
+                    // Hard invariant: only dismiss the original OS notification after DB commit succeeds.
+                    if (outcome.cancelOriginalOsNotification) {
+                        cancelNotification(sbnKey)
                     }
                 }
-                // Hard invariant: only dismiss the original OS notification after DB commit succeeds.
-                if (outcome.cancelOriginalOsNotification) {
-                    cancelNotification(sbnKey)
-                }
-            } catch (t: Throwable) {
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
                 if (isDebuggable) {
-                    Log.w(TAG, "Failed to ingest notification pkg=${input.packageName}", t)
+                    Log.w(TAG, "Failed to ingest notification pkg=${input.packageName}", e)
                 }
             }
         }

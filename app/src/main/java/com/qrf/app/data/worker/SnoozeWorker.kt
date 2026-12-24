@@ -23,16 +23,18 @@ class SnoozeWorker(
         val repository = app.container.messageRepository
         val nowMs = System.currentTimeMillis()
 
+        repository.clearExpiredSnoozes(nowMs)
+
         val conversationId = inputData.getLong(KEY_CONVERSATION_ID, -1L)
         if (conversationId > 0L) {
             val conversation = repository.getConversationById(conversationId)
             val snoozedUntil = conversation?.snoozedUntil
             if (snoozedUntil != null && snoozedUntil > nowMs) {
                 schedule(applicationContext, conversationId, snoozedUntil, nowMs)
+                return Result.success()
             }
         }
 
-        repository.clearExpiredSnoozes(nowMs)
         return Result.success()
     }
 
