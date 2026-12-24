@@ -112,4 +112,58 @@ class BackupReminderPolicyTest {
             )
         )
     }
+
+    @Test
+    fun `coerces non-positive retentionDays to 1 day`() {
+        val nowMs = 100L * dayMs
+        val oldestAtMs = nowMs - 1L * dayMs
+        assertTrue(
+            BackupReminderPolicy.shouldRemind(
+                nowMs = nowMs,
+                retentionDays = 0,
+                oldestMessageAtMs = oldestAtMs,
+                lastBackupExportAtMs = 0L,
+                lastBackupReminderAtMs = 0L
+            )
+        )
+        assertTrue(
+            BackupReminderPolicy.shouldRemind(
+                nowMs = nowMs,
+                retentionDays = -5,
+                oldestMessageAtMs = oldestAtMs,
+                lastBackupExportAtMs = 0L,
+                lastBackupReminderAtMs = 0L
+            )
+        )
+    }
+
+    @Test
+    fun `returns true when nowMs is already past pruneAtMs and no recent export or reminder`() {
+        val nowMs = 100L * dayMs
+        val oldestAtMs = nowMs - 40L * dayMs
+        assertTrue(
+            BackupReminderPolicy.shouldRemind(
+                nowMs = nowMs,
+                retentionDays = 30,
+                oldestMessageAtMs = oldestAtMs,
+                lastBackupExportAtMs = 0L,
+                lastBackupReminderAtMs = 0L
+            )
+        )
+    }
+
+    @Test
+    fun `returns false when both export and reminder cooldowns are active`() {
+        val nowMs = 100L * dayMs
+        val oldestAtMs = nowMs - 29L * dayMs
+        assertFalse(
+            BackupReminderPolicy.shouldRemind(
+                nowMs = nowMs,
+                retentionDays = 30,
+                oldestMessageAtMs = oldestAtMs,
+                lastBackupExportAtMs = nowMs - 2L * dayMs,
+                lastBackupReminderAtMs = nowMs - 1L * dayMs
+            )
+        )
+    }
 }

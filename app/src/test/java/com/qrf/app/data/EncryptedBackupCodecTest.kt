@@ -145,6 +145,21 @@ class EncryptedBackupCodecTest {
     }
 
     @Test
+    fun `backup preferences codec rejects negative, non-numeric, and null backup timestamps safely`() {
+        val invalidPayloads = listOf(
+            """{"lastBackupExportAtMs":-1}""",
+            """{"lastBackupReminderAtMs":-42}""",
+            """{"lastBackupExportAtMs":"not-a-number"}""",
+            """{"lastBackupReminderAtMs":"1700000000000"}""",
+            """{"lastBackupExportAtMs":null}""",
+            """{"lastBackupReminderAtMs":null}"""
+        )
+        for (payload in invalidPayloads) {
+            assertTrue("Expected failure for $payload", BackupPreferencesCodec.decode(payload).isFailure)
+        }
+    }
+
+    @Test
     fun `sqlite header validator accepts SQLite 3 magic and rejects arbitrary bytes`() {
         val validHeader = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII) + ByteArray(84)
         assertTrue(BackupValidator.hasSqliteMagic(validHeader))

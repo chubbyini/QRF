@@ -35,7 +35,7 @@ class RetentionPruneWorker(
             )
         ) {
             if (container.alertNotifier.postBackupReminder()) {
-                container.preferences.lastBackupReminderAtMs = nowMs
+                runCatching { container.preferences.lastBackupReminderAtMs = nowMs }
             }
         }
 

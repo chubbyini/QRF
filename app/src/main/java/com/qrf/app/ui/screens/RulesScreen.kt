@@ -697,7 +697,8 @@ fun RulesScreen(
                 val manager = backupManager ?: return@BackupExportDialog
                 if (targetUri == null) return@BackupExportDialog
                 viewModel.runBackupExport(passphrase.toCharArray()) { chars ->
-                    val bytesResult = manager.exportBackup(chars)
+                    val exportAtMs = System.currentTimeMillis()
+                    val bytesResult = manager.exportBackup(chars, exportAtMs)
                     if (bytesResult.isFailure) {
                         return@runBackupExport Result.failure(
                             bytesResult.exceptionOrNull() ?: IllegalStateException("Export failed")
@@ -711,6 +712,7 @@ fun RulesScreen(
                                 out.flush()
                             } ?: error("Unable to open destination file for writing")
                         }
+                        manager.markBackupExported(exportAtMs)
                         "Encrypted backup saved (${bytes.size / 1024} KB)."
                     }
                 }
@@ -1458,7 +1460,7 @@ private fun TriageRulesDialog(
                     }
                 }
 
-                if (lane == Lane.URGENT) {
+                if (lane == Lane.URGENT || isVip) {
                     OutlinedButton(
                         onClick = {
                             val channelIntent = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
