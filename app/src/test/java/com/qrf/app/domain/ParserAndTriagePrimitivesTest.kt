@@ -167,6 +167,22 @@ class ParserAndTriagePrimitivesTest {
             extras = emptyMap()
         )
         assertFalse(ParserRegistry.parse(normalMention)[0].isDeletionMarker)
+
+        val colonGroupTitle = NotificationInput(
+            packageName = "com.whatsapp",
+            profileId = 0,
+            postTime = 1700000026000L,
+            isGroupSummary = false,
+            title = "Ops: Prod: Ada",
+            text = "Restarting worker",
+            conversationTitle = "Ops: Prod",
+            messages = emptyList(),
+            extras = emptyMap()
+        )
+        val parsedColonGroup = ParserRegistry.parse(colonGroupTitle)
+        assertEquals(1, parsedColonGroup.size)
+        assertEquals("Ops: Prod", parsedColonGroup[0].threadTitle)
+        assertEquals("Ada", parsedColonGroup[0].sender)
     }
 
     @Test
@@ -241,9 +257,33 @@ class ParserAndTriagePrimitivesTest {
         assertEquals("591024", OtpExtractor.extract("G-591024 is your verification code."))
         assertEquals("482910", OtpExtractor.extract("Use code 482-910 to finish signing in."))
         assertEquals("8492", OtpExtractor.extract("Your login PIN is 8492. Valid for 5 minutes."))
+        assertEquals(
+            "482910",
+            OtpExtractor.extract("Your OTP is 482910. For help call (0801) 234-5678 or +234 801 234 5678.")
+        )
+
+        // Phone numbers (contiguous, hyphenated, spaced, parenthesized)
         assertNull(OtpExtractor.extract("Call me on +2348012345678 later"))
         assertNull(OtpExtractor.extract("Call me on 08012345678 later"))
         assertNull(OtpExtractor.extract("For support code issues call 0801-234-5678"))
-        assertNull(OtpExtractor.extract("Paid $120000 for invoice #9910"))
+        assertNull(OtpExtractor.extract("For support code issues call 0801 234 5678"))
+        assertNull(OtpExtractor.extract("Verify your number (0801) 234-5678"))
+        assertNull(OtpExtractor.extract("Your verification code helpline is 0801 234 5678"))
+        assertNull(OtpExtractor.extract("Your verification code helpline is (0801) 234-5678"))
+
+        // Ordinary Slack/WhatsApp chats & standalone numbers
+        assertNull(OtpExtractor.extract("2026"))
+        assertNull(OtpExtractor.extract("5000"))
+        assertNull(OtpExtractor.extract("Push the auth code to port 8080"))
+        assertNull(OtpExtractor.extract("Verify PR 1420 before merge"))
+        assertNull(OtpExtractor.extract("Paid NGN 50000, please confirm"))
+
+        // Lookbehinds/prefix disqualifiers exercised even when OTP context words appear
+        assertNull(OtpExtractor.extract("Please confirm payment $120000 for invoice #9910"))
+        assertNull(
+            OtpExtractor.extract(
+                "Your verification code is pending; confirm payment $120000 for invoice #9910 and NGN 50000"
+            )
+        )
     }
 }

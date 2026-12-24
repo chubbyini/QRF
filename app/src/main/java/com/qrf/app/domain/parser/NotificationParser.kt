@@ -1,5 +1,7 @@
 package com.qrf.app.domain.parser
 
+import java.util.Locale
+
 data class StyleMessage(
     val sender: String,
     val text: String,
@@ -90,7 +92,7 @@ internal object NotificationParseSupport {
             .trim()
             .dropWhile { !it.isLetterOrDigit() }
             .trimEnd('.', '!', ' ')
-            .lowercase()
+            .lowercase(Locale.ROOT)
         return normalized in DELETION_PHRASES
     }
 
@@ -105,14 +107,14 @@ internal object NotificationParseSupport {
         val explicitKey = input.extras["threadKey"]?.trim()?.takeIf { it.isNotEmpty() }
             ?: input.extras["shortcutId"]?.trim()?.takeIf { it.isNotEmpty() }
             ?: input.extras["conversationId"]?.trim()?.takeIf { it.isNotEmpty() }
-        return explicitKey ?: threadTitle.lowercase()
+        return explicitKey ?: threadTitle.lowercase(Locale.ROOT)
     }
 
     private fun resolveFallbackSender(input: NotificationInput, threadTitle: String): String {
         val title = input.title?.trim().orEmpty()
         val conversationTitle = input.conversationTitle?.trim().orEmpty()
         if (conversationTitle.isNotEmpty() && title.startsWith("$conversationTitle:")) {
-            val extracted = title.substringAfter(':').trim()
+            val extracted = title.removePrefix("$conversationTitle:").trim()
             if (extracted.isNotEmpty()) return extracted
         }
         return title.ifEmpty { threadTitle }
