@@ -1,0 +1,57 @@
+# Day-1 Real-Device Spike Notes
+
+**Status:** `PENDING_DEVICE`  
+**Date:** 2026-12-24  
+**Checked via:** `C:\Users\USER\AppData\Local\Android\Sdk\platform-tools\adb.exe devices -l` (empty device list at Task 1 completion)
+
+## Purpose
+
+Verify real-device notification payloads before locking parser and deletion heuristics in Tasks 2–6:
+
+1. Exact `StatusBarNotification.user` (`UserHandle` serial/identifier) for **Main WhatsApp**, **Dual WhatsApp**, **WhatsApp Business**, and **Slack**.
+2. `MessagingStyle` extras, group vs. 1:1 thread keys, and `FLAG_GROUP_SUMMARY` repost behavior.
+3. Exact deletion notification payloads (e.g., `"This message was deleted"` and localized variants, Slack retraction updates).
+4. Cross-profile `RemoteInput` reply behavior for Dual WhatsApp.
+
+## Commands to Run When Phone Is Connected
+
+Enable **Developer options → USB debugging** on the phone, connect via USB, and accept the RSA prompt.
+
+1. Confirm device connection:
+   ```powershell
+   & "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" devices -l
+   ```
+
+2. Build (if needed) and install the debug APK:
+   ```powershell
+   .\gradlew.bat assembleDebug
+   & "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" install -r app\build\outputs\apk\debug\app-debug.apk
+   ```
+
+3. Enable Notification Access (Android 13+ sideloads require Restricted Settings first):
+   - Open **Settings → Apps → QRF → ⋮ → Allow restricted settings**.
+   - Open **Settings → Notifications → Notification access → QRF → Allow**.
+   - Or launch the settings screen directly via ADB:
+     ```powershell
+     & "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" shell am start -a android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS
+     ```
+
+4. Clear old logs and capture `QrfSpike` output:
+   ```powershell
+   & "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" logcat -c
+   & "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" logcat -s QrfSpike
+   ```
+
+5. Perform test matrix while `logcat -s QrfSpike` is running:
+   - Send a 1:1 text message and a group message on **Main WhatsApp**.
+   - Send a 1:1 text message and a group message on **Dual WhatsApp**.
+   - Send a text message on **WhatsApp Business**.
+   - Send a DM and a channel message on **Slack**.
+   - Have the sender **delete for everyone** on at least one message in each app.
+   - Swipe away one notification from the shade (verify QRF logs `removedReason` separately and does not treat it as sender deletion).
+
+6. Record the captured observations below.
+
+## Captured Observations
+
+_Pending physical device connection._
