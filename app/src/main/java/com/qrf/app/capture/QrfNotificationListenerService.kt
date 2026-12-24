@@ -42,9 +42,29 @@ class QrfNotificationListenerService : NotificationListenerService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val ingestMutex = Mutex()
     private val activeWhatsAppCallKeys = ConcurrentHashMap.newKeySet<String>()
+    private val onWhatsAppKeysExpired: (Set<String>) -> Unit = { expired ->
+        activeWhatsAppCallKeys.removeAll(expired)
+    }
 
     private val isDebuggable: Boolean
         get() = ((applicationInfo?.flags ?: 0) and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+
+    override fun onCreate() {
+        super.onCreate()
+        (application as? QrfApplication)?.container?.whatsAppCallSilencer
+            ?.setOnKeysExpiredListener(onWhatsAppKeysExpired)
+    }
+
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        (application as? QrfApplication)?.container?.whatsAppCallSilencer
+            ?.setOnKeysExpiredListener(onWhatsAppKeysExpired)
+    }
+
+    override fun onListenerDisconnected() {
+        clearAllActiveWhatsAppCalls()
+        super.onListenerDisconnected()
+    }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         sbn ?: return
@@ -56,9 +76,8 @@ class QrfNotificationListenerService : NotificationListenerService() {
         val app = application as? QrfApplication ?: return
         val container = app.container
 
-        val detectedCall = WhatsAppCallDetector.detect(
-            toWhatsAppCallInput(sbn, notification, profileId)
-        )
+        val callInput = toWhatsAppCallInput(sbn, notification, profileId)
+        val detectedCall = WhatsAppCallDetector.detect(callInput)
         if (detectedCall != null) {
             val declineAction = detectedCall.declineActionIndex?.let { idx ->
                 notification.actions?.getOrNull(idx)
@@ -74,6 +93,7 @@ class QrfNotificationListenerService : NotificationListenerService() {
             if (!container.preferences.settings.value.whatsappCallScreeningEnabled) {
                 return
             }
+            container.whatsAppCallSilencer.setOnKeysExpiredListener(onWhatsAppKeysExpired)
             if (!activeWhatsAppCallKeys.add(sbnKey)) {
                 return
             }
@@ -83,21 +103,14 @@ class QrfNotificationListenerService : NotificationListenerService() {
                         call = detectedCall,
                         nowMs = sbn.postTime.takeIf { it > 0L } ?: System.currentTimeMillis()
                     )
-                    if (!activeWhatsAppCallKeys.contains(sbnKey)) {
-                        return@launch
-                    }
-                    when (decision) {
-                        CallDecision.SILENCED -> {
-                            container.whatsAppCallSilencer.silenceCall(sbnKey)
-                            if (!activeWhatsAppCallKeys.contains(sbnKey)) {
-                                container.whatsAppCallSilencer.onCallEnded(sbnKey)
-                            }
-                        }
-                        CallDecision.REJECTED -> container.whatsAppCallSilencer.declineCall(sbnKey, declineAction)
-                        CallDecision.ALLOWED_ALLOWLIST,
-                        CallDecision.ALLOWED_REPEAT,
-                        CallDecision.FAIL_OPEN -> Unit
-                    }
+                    applyScreenedCallDecision(
+                        sbnKey = sbnKey,
+                        decision = decision,
+                        activeCallKeys = activeWhatsAppCallKeys,
+                        declineCall = { key -> container.whatsAppCallSilencer.declineCall(key, declineAction) },
+                        silenceCall = { key -> container.whatsAppCallSilencer.silenceCall(key) },
+                        onCallEnded = { key -> container.whatsAppCallSilencer.onCallEnded(key) }
+                    )
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (e: Exception) {
@@ -108,6 +121,17 @@ class QrfNotificationListenerService : NotificationListenerService() {
                     }
                 }
             }
+            return
+        }
+
+        // If an active incoming call updates in-place to ongoing/missed/other, unmute immediately.
+        val skipOngoingIngestion = handleNonIncomingWhatsAppNotification(
+            sbnKey = sbnKey,
+            input = callInput,
+            activeCallKeys = activeWhatsAppCallKeys,
+            onCallEnded = { key -> container.whatsAppCallSilencer.onCallEnded(key) }
+        )
+        if (skipOngoingIngestion) {
             return
         }
 
@@ -179,8 +203,16 @@ class QrfNotificationListenerService : NotificationListenerService() {
     }
 
     override fun onDestroy() {
+        clearAllActiveWhatsAppCalls()
+        (application as? QrfApplication)?.container?.whatsAppCallSilencer
+            ?.clearOnKeysExpiredListener(onWhatsAppKeysExpired)
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    private fun clearAllActiveWhatsAppCalls() {
+        activeWhatsAppCallKeys.clear()
+        (application as? QrfApplication)?.container?.whatsAppCallSilencer?.restoreAll()
     }
 
     private fun resolveProfileId(userHandle: UserHandle?): Int {
@@ -295,5 +327,48 @@ class QrfNotificationListenerService : NotificationListenerService() {
 
         internal fun handleNotificationRemoved(reason: Int): Boolean =
             DeletionDetector.shouldIgnoreRemovalReason(reason)
+
+        internal fun handleNonIncomingWhatsAppNotification(
+            sbnKey: String,
+            input: WhatsAppCallInput,
+            activeCallKeys: MutableSet<String>,
+            onCallEnded: (String) -> Unit
+        ): Boolean {
+            if (activeCallKeys.remove(sbnKey)) {
+                onCallEnded(sbnKey)
+            }
+            return WhatsAppCallDetector.isOngoingCall(input)
+        }
+
+        internal fun applyScreenedCallDecision(
+            sbnKey: String,
+            decision: CallDecision,
+            activeCallKeys: Set<String>,
+            declineCall: (String) -> Boolean,
+            silenceCall: (String) -> Unit,
+            onCallEnded: (String) -> Unit
+        ) {
+            if (!activeCallKeys.contains(sbnKey)) return
+            when (decision) {
+                CallDecision.SILENCED -> {
+                    silenceCall(sbnKey)
+                    if (!activeCallKeys.contains(sbnKey)) {
+                        onCallEnded(sbnKey)
+                    }
+                }
+                CallDecision.REJECTED -> {
+                    val declined = declineCall(sbnKey)
+                    if (!declined && activeCallKeys.contains(sbnKey)) {
+                        silenceCall(sbnKey)
+                        if (!activeCallKeys.contains(sbnKey)) {
+                            onCallEnded(sbnKey)
+                        }
+                    }
+                }
+                CallDecision.ALLOWED_ALLOWLIST,
+                CallDecision.ALLOWED_REPEAT,
+                CallDecision.FAIL_OPEN -> Unit
+            }
+        }
     }
 }

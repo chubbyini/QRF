@@ -135,4 +135,56 @@ class WhatsAppCallSilencerTest {
         assertFalse(silencer.isMuted)
         assertEquals(FakeAudioMuteController.FILTER_ALL, controller.interruptionFilter)
     }
+
+    @Test
+    fun `90-second safety timer notifies expired keys listener and restoreAll restores immediately`() =
+        runTest(StandardTestDispatcher()) {
+            val controller = FakeAudioMuteController(
+                dndGranted = true,
+                interruptionFilter = FakeAudioMuteController.FILTER_ALL
+            )
+            val silencer = WhatsAppCallSilencer(
+                controller = controller,
+                scope = backgroundScope,
+                safetyTimeoutMs = 90_000L
+            )
+            val expiredBatches = mutableListOf<Set<String>>()
+            val listener: (Set<String>) -> Unit = { expiredBatches += it }
+            silencer.setOnKeysExpiredListener(listener)
+
+            silencer.silenceCall("stuck-1")
+            silencer.silenceCall("stuck-2")
+            assertTrue(silencer.isMuted)
+
+            advanceTimeBy(90_000L)
+            runCurrent()
+            assertFalse(silencer.isMuted)
+            assertEquals(FakeAudioMuteController.FILTER_ALL, controller.interruptionFilter)
+            assertEquals(listOf(setOf("stuck-1", "stuck-2")), expiredBatches)
+
+            // restoreAll clears active keys and restores prior state immediately (e.g. listener disconnect/destroy).
+            silencer.silenceCall("active-before-disconnect")
+            assertTrue(silencer.isMuted)
+            silencer.restoreAll()
+            assertFalse(silencer.isMuted)
+            assertEquals(FakeAudioMuteController.FILTER_ALL, controller.interruptionFilter)
+        }
+
+    @Test
+    fun `declineCall returns false when decline action throws`() = runTest(StandardTestDispatcher()) {
+        val controller = FakeAudioMuteController(
+            dndGranted = true,
+            interruptionFilter = FakeAudioMuteController.FILTER_ALL
+        )
+        val silencer = WhatsAppCallSilencer(
+            controller = controller,
+            scope = backgroundScope
+        )
+
+        val declined = silencer.declineCall("key-fail") {
+            error("PendingIntent canceled")
+        }
+        assertFalse(declined)
+        assertFalse(silencer.isMuted)
+    }
 }

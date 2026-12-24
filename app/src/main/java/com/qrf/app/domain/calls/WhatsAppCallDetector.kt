@@ -43,20 +43,23 @@ object WhatsAppCallDetector {
     private val ANSWER_ACTION_KEYWORDS = setOf("answer", "accept")
     private val ONGOING_ACTION_KEYWORDS = setOf("hang up", "end call", "mute", "speaker")
 
-    private val IGNORED_COPY_MARKERS = listOf(
+    private val ONGOING_COPY_MARKERS = listOf(
         "ongoing voice call",
         "ongoing video call",
         "ongoing call",
+        "voice call in progress",
+        "video call in progress",
+        "tap to return to call",
+        "returning to call"
+    )
+
+    private val IGNORED_COPY_MARKERS = ONGOING_COPY_MARKERS + listOf(
         "missed voice call",
         "missed video call",
         "missed call",
         "missed group",
         "call ended",
-        "call declined",
-        "voice call in progress",
-        "video call in progress",
-        "tap to return to call",
-        "returning to call"
+        "call declined"
     )
 
     private val INCOMING_COPY_MARKERS = listOf(
@@ -78,16 +81,24 @@ object WhatsAppCallDetector {
         else -> packageName
     }
 
+    fun isOngoingCall(input: WhatsAppCallInput): Boolean {
+        if (input.packageName !in SUPPORTED_PACKAGES || input.isGroupSummary) return false
+        val bodyCopy = bodyCopyLowercase(input)
+        if (ONGOING_COPY_MARKERS.any { bodyCopy.contains(it) }) return true
+
+        val normalizedActions = input.actionLabels.map { it.trim().lowercase(Locale.ROOT) }
+        val hasAnswerAction = normalizedActions.any { matchesActionKeyword(it, ANSWER_ACTION_KEYWORDS) }
+        val hasOngoingAction = normalizedActions.any { matchesActionKeyword(it, ONGOING_ACTION_KEYWORDS) }
+        return hasOngoingAction && !hasAnswerAction
+    }
+
     fun detect(
         input: WhatsAppCallInput,
         defaultCountryCode: String = "+234"
     ): DetectedWhatsAppCall? {
         if (input.packageName !in SUPPORTED_PACKAGES || input.isGroupSummary) return null
 
-        val bodyCopy = buildString {
-            input.text?.let { append(it).append(' ') }
-            input.subText?.let { append(it) }
-        }.trim().lowercase(Locale.ROOT)
+        val bodyCopy = bodyCopyLowercase(input)
 
         if (IGNORED_COPY_MARKERS.any { bodyCopy.contains(it) }) return null
 
@@ -130,6 +141,11 @@ object WhatsAppCallDetector {
 
     internal fun normalizeDisplayName(raw: String): String =
         raw.trim().replace(WHITESPACE_REGEX, " ").lowercase(Locale.ROOT)
+
+    private fun bodyCopyLowercase(input: WhatsAppCallInput): String = buildString {
+        input.text?.let { append(it).append(' ') }
+        input.subText?.let { append(it) }
+    }.trim().lowercase(Locale.ROOT)
 
     private fun matchesActionKeyword(label: String, keywords: Set<String>): Boolean {
         if (label.isEmpty()) return false

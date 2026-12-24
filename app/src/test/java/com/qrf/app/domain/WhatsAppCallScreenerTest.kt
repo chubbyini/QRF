@@ -458,4 +458,38 @@ class WhatsAppCallScreenerTest {
             screenerFile.readText().contains("import android.")
         )
     }
+
+    @Test
+    fun `isOngoingCall identifies ongoing WhatsApp calls without matching incoming or missed calls`() {
+        assertTrue(
+            WhatsAppCallDetector.isOngoingCall(
+                WhatsAppCallInput("com.whatsapp", 0, "call", "Ada Obi", "Ongoing voice call", actionLabels = listOf("Hang up"))
+            )
+        )
+        assertTrue(
+            WhatsAppCallDetector.isOngoingCall(
+                WhatsAppCallInput("com.whatsapp.w4b", 0, null, "Client", "Tap to return to call")
+            )
+        )
+        assertTrue(
+            WhatsAppCallDetector.isOngoingCall(
+                WhatsAppCallInput("com.whatsapp", 0, "call", "Ada Obi", "Video call", actionLabels = listOf("Mute", "Hang up"))
+            )
+        )
+        assertFalse(
+            WhatsAppCallDetector.isOngoingCall(
+                WhatsAppCallInput("com.whatsapp", 0, "call", "Ada Obi", "Incoming voice call", actionLabels = listOf("Decline", "Answer"))
+            )
+        )
+        assertFalse(
+            WhatsAppCallDetector.isOngoingCall(
+                WhatsAppCallInput("com.whatsapp", 0, "call", "Ada Obi", "Missed voice call", actionLabels = listOf("Call back"))
+            )
+        )
+        assertFalse(
+            WhatsAppCallDetector.isOngoingCall(
+                WhatsAppCallInput("org.telegram.messenger", 0, "call", "Ada Obi", "Ongoing voice call")
+            )
+        )
+    }
 }

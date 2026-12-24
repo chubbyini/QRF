@@ -96,9 +96,30 @@ class WhatsAppCallSilencer internal constructor(
     private val activeCallKeys = LinkedHashSet<String>()
     private var savedState: SavedAudioState? = null
     private var safetyTimerJob: Job? = null
+    @Volatile
+    private var onKeysExpiredListener: ((Set<String>) -> Unit)? = null
 
     val isMuted: Boolean
         get() = synchronized(lock) { activeCallKeys.isNotEmpty() }
+
+    fun setOnKeysExpiredListener(listener: ((Set<String>) -> Unit)?) {
+        onKeysExpiredListener = listener
+    }
+
+    fun clearOnKeysExpiredListener(listener: (Set<String>) -> Unit) {
+        synchronized(lock) {
+            if (onKeysExpiredListener === listener) {
+                onKeysExpiredListener = null
+            }
+        }
+    }
+
+    fun restoreAll() {
+        synchronized(lock) {
+            activeCallKeys.clear()
+            restoreAndResetLocked()
+        }
+    }
 
     fun silenceCall(sbnKey: String) {
         synchronized(lock) {
@@ -174,11 +195,17 @@ class WhatsAppCallSilencer internal constructor(
         safetyTimerJob?.cancel()
         safetyTimerJob = scope.launch {
             delay(safetyTimeoutMs)
+            val expiredKeys: Set<String>
+            val listener: ((Set<String>) -> Unit)?
             synchronized(lock) {
-                if (activeCallKeys.isNotEmpty() || savedState != null) {
-                    activeCallKeys.clear()
-                    restoreAndResetLocked()
-                }
+                if (activeCallKeys.isEmpty() && savedState == null) return@launch
+                expiredKeys = activeCallKeys.toSet()
+                activeCallKeys.clear()
+                restoreAndResetLocked()
+                listener = onKeysExpiredListener
+            }
+            if (expiredKeys.isNotEmpty()) {
+                listener?.invoke(expiredKeys)
             }
         }
     }
