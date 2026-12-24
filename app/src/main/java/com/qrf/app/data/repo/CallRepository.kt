@@ -327,17 +327,18 @@ class CallRepository internal constructor(
         val settings = preferences.settings.value
         val snapshot = cachedSnapshot ?: refreshSnapshot()
         val defaultCountryCode = resolveEffectiveCountryCode(settings.defaultCountryCode)
+        val resolvedCall = call.withDefaultCountryCode(defaultCountryCode)
         val isSavedContact = if (settings.allowAllSavedContacts) {
-            if (call.normalizedPhone != null) {
-                runCatching { contactLookup(call.normalizedPhone) != null }.getOrDefault(false)
+            if (resolvedCall.normalizedPhone != null) {
+                runCatching { contactLookup(resolvedCall.normalizedPhone) != null }.getOrDefault(false)
             } else {
-                runCatching { contactNameExists(call.callerTitle) }.getOrDefault(false)
+                runCatching { contactNameExists(resolvedCall.callerTitle) }.getOrDefault(false)
             }
         } else {
             false
         }
 
-        val logKey = call.normalizedCallLogKey
+        val logKey = resolvedCall.normalizedCallLogKey
         return callStateMutex.withLock {
             val recentTimestamps = if (settings.repeatCallerConfig.enabled) {
                 val windowMs = settings.repeatCallerConfig.windowMinutes.coerceAtLeast(1).toLong() * MILLIS_PER_MINUTE
@@ -347,7 +348,7 @@ class CallRepository internal constructor(
             }
 
             val decision = WhatsAppCallScreener.evaluate(
-                call = call,
+                call = resolvedCall,
                 nowMs = nowMs,
                 mode = settings.callMode,
                 allowEntries = snapshot.allowRuleEntries,
@@ -363,8 +364,8 @@ class CallRepository internal constructor(
             persistence.insertLog(
                 CallLogEntity(
                     normalizedNumber = logKey,
-                    rawNumber = call.sourceBadge,
-                    contactName = call.callerTitle,
+                    rawNumber = resolvedCall.sourceBadge,
+                    contactName = resolvedCall.callerTitle,
                     calledAt = nowMs,
                     callMode = settings.callMode,
                     decision = decision,
