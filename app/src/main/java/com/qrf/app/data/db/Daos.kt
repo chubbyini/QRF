@@ -139,6 +139,13 @@ interface MessageDao {
     @Query("SELECT * FROM message WHERE conversationId = :conversationId ORDER BY sentAt ASC, id ASC")
     suspend fun getByConversation(conversationId: Long): List<MessageEntity>
 
+    @Query(
+        "SELECT * FROM message " +
+            "WHERE conversationId = :conversationId AND deletedAt IS NULL " +
+            "ORDER BY sentAt DESC, id DESC LIMIT :limit"
+    )
+    suspend fun getRecentActiveByConversation(conversationId: Long, limit: Int = 50): List<MessageEntity>
+
     @Query("SELECT * FROM message WHERE conversationId = :conversationId ORDER BY sentAt ASC, id ASC")
     fun observeByConversation(conversationId: Long): Flow<List<MessageEntity>>
 
