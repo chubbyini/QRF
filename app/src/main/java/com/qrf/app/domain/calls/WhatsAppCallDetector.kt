@@ -26,6 +26,19 @@ data class DetectedWhatsAppCall(
 ) {
     val normalizedCallLogKey: String
         get() = "wa:$profileId:$callerKey"
+
+    /**
+     * Re-normalizes [callerTitle] using [defaultCountryCode] without re-running
+     * notification-level detection.
+     */
+    fun withDefaultCountryCode(defaultCountryCode: String): DetectedWhatsAppCall {
+        val renormalizedPhone = PhoneNormalizer.normalize(callerTitle, defaultCountryCode)
+        val updatedKey = renormalizedPhone ?: WhatsAppCallDetector.normalizeDisplayName(callerTitle)
+        return copy(
+            normalizedPhone = renormalizedPhone,
+            callerKey = updatedKey
+        )
+    }
 }
 
 /**

@@ -332,6 +332,51 @@ class CallRepositoryTest {
         assertEquals("+233244123456", ghOutcome.normalizedNumber)
     }
 
+    @Test
+    fun `screenAndLogWhatsAppCall re-normalizes local WhatsApp caller number with effective country code`() =
+        runTest {
+            val lookupArgs = mutableListOf<String>()
+            val ukRepo = CallRepository(
+                persistence = persistence,
+                preferences = preferences,
+                contactLookup = { arg ->
+                    lookupArgs += arg
+                    if (arg == "+447700900123") "UK Saved Contact" else null
+                },
+                simCountryIsoProvider = { "gb" },
+                clockMs = { nowMs }
+            )
+            preferences.callMode = CallMode.ALLOW_LIST_ONLY
+            preferences.whatsappCallScreeningEnabled = true
+            preferences.whatsappCallDeclineByDefault = false
+            preferences.allowAllSavedContacts = true
+
+            // Detector runs without TelephonyManager IPC, so it defaults to +234.
+            val detected = WhatsAppCallDetector.detect(
+                WhatsAppCallInput("com.whatsapp", 0, "call", "07700 900123", "Incoming voice call")
+            )!!
+            assertEquals("+2347700900123", detected.normalizedPhone)
+
+            // 1. Saved contact lookup receives +447700900123, decision is ALLOWED_ALLOWLIST, and log uses wa:0:+447700900123.
+            val savedDecision = ukRepo.screenAndLogWhatsAppCall(detected, nowMs)
+            assertEquals(CallDecision.ALLOWED_ALLOWLIST, savedDecision)
+            assertEquals(listOf("+447700900123"), lookupArgs)
+            assertEquals("wa:0:+447700900123", persistence.logs.last().normalizedNumber)
+
+            // 2. Allow-list entry matching with allowAllSavedContacts disabled.
+            preferences.allowAllSavedContacts = false
+            ukRepo.addEntry("07700 900123", "UK Friend", CallListType.ALLOW)
+            val allowDecision = ukRepo.screenAndLogWhatsAppCall(detected, nowMs + 1_000L)
+            assertEquals(CallDecision.ALLOWED_ALLOWLIST, allowDecision)
+            assertEquals("wa:0:+447700900123", persistence.logs.last().normalizedNumber)
+
+            // 3. Block-list entry matching takes precedence and rejects/silences.
+            ukRepo.addEntry("+447700900123", "UK Spam", CallListType.BLOCK, rejectInsteadOfSilence = true)
+            val blockDecision = ukRepo.screenAndLogWhatsAppCall(detected, nowMs + 2_000L)
+            assertEquals(CallDecision.REJECTED, blockDecision)
+            assertEquals("wa:0:+447700900123", persistence.logs.last().normalizedNumber)
+        }
+
     private class FakeCallPersistence : CallPersistence {
         private var nextEntryId = 1L
         private var nextLogId = 1L
