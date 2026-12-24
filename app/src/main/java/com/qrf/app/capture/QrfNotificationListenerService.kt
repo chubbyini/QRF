@@ -92,7 +92,7 @@ class QrfNotificationListenerService : NotificationListenerService() {
         reason: Int
     ) {
         // Swipe-away, app cancel, and QRF's own Dismiss Originals callbacks never delete or flag saved messages.
-        if (DeletionDetector.shouldIgnoreRemovalReason(reason)) return
+        if (handleNotificationRemoved(reason)) return
         if (sbn != null && isDebuggable) {
             Log.d(
                 TAG,
@@ -193,5 +193,8 @@ class QrfNotificationListenerService : NotificationListenerService() {
 
     companion object {
         const val TAG = "QrfListener"
+
+        internal fun handleNotificationRemoved(reason: Int): Boolean =
+            DeletionDetector.shouldIgnoreRemovalReason(reason)
     }
 }

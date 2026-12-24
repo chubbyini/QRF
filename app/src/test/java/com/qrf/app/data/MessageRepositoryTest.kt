@@ -273,7 +273,9 @@ class MessageRepositoryTest {
         )
         val deletionOutcome = repository.ingestNotification(deletionPlaceholder)
 
+        assertFalse(preferences.settings.value.dismissOriginalsGlobal)
         assertFalse(deletionOutcome.skipped)
+        assertFalse(deletionOutcome.cancelOriginalOsNotification)
         assertEquals(0, deletionOutcome.insertedCount)
         assertEquals(1, deletionOutcome.deletedCount)
         assertEquals(1, persistence.messages.size)
@@ -281,6 +283,74 @@ class MessageRepositoryTest {
         assertEquals("Meet at 5", saved.text)
         assertEquals(1_700_000_020_000L, saved.deletedAt)
         assertEquals(1, persistence.conversations.single().unreadCount)
+    }
+
+    @Test
+    fun `reposted deletion placeholder is idempotent and does not cascade onto older messages`() = runTest {
+        val firstMsg = NotificationInput(
+            packageName = "com.whatsapp",
+            profileId = 0,
+            postTime = 1_700_000_001_000L,
+            isGroupSummary = false,
+            title = "Ada",
+            text = "First",
+            conversationTitle = null,
+            messages = emptyList(),
+            extras = mapOf("threadKey" to "ada")
+        )
+        val secondMsg = firstMsg.copy(
+            postTime = 1_700_000_002_000L,
+            text = "Second"
+        )
+        assertEquals(1, repository.ingestNotification(firstMsg).insertedCount)
+        assertEquals(1, repository.ingestNotification(secondMsg).insertedCount)
+
+        currentTimeMs = 1_700_000_020_000L
+        val placeholder = NotificationInput(
+            packageName = "com.whatsapp",
+            profileId = 0,
+            postTime = 1_700_000_005_000L,
+            isGroupSummary = false,
+            title = "Ada",
+            text = "This message was deleted",
+            conversationTitle = null,
+            messages = emptyList(),
+            extras = mapOf("threadKey" to "ada")
+        )
+        val firstDeletion = repository.ingestNotification(placeholder)
+        assertEquals(1, firstDeletion.deletedCount)
+
+        currentTimeMs = 1_700_000_025_000L
+        val repostedDeletion = repository.ingestNotification(placeholder)
+        assertEquals(0, repostedDeletion.deletedCount)
+        assertEquals(0, repostedDeletion.insertedCount)
+        assertFalse(repostedDeletion.cancelOriginalOsNotification)
+
+        val lingeringInBundle = NotificationInput(
+            packageName = "com.whatsapp",
+            profileId = 0,
+            postTime = 1_700_000_006_000L,
+            isGroupSummary = false,
+            title = "Ada",
+            text = null,
+            conversationTitle = null,
+            messages = listOf(
+                StyleMessage("Ada", "First", 1_700_000_001_000L),
+                StyleMessage("Ada", "This message was deleted", 1_700_000_005_000L),
+                StyleMessage("Ada", "Third", 1_700_000_006_000L)
+            ),
+            extras = mapOf("threadKey" to "ada")
+        )
+        val bundleOutcome = repository.ingestNotification(lingeringInBundle)
+        assertEquals(0, bundleOutcome.deletedCount)
+        assertEquals(1, bundleOutcome.insertedCount)
+
+        val first = persistence.messages.first { it.text == "First" }
+        val second = persistence.messages.first { it.text == "Second" }
+        val third = persistence.messages.first { it.text == "Third" }
+        assertEquals(null, first.deletedAt)
+        assertEquals(1_700_000_020_000L, second.deletedAt)
+        assertEquals(null, third.deletedAt)
     }
 
     @Test

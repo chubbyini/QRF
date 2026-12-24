@@ -211,6 +211,16 @@ class MessageRepository internal constructor(
         preferences = preferences
     )
 
+    private val processedDeletionMarkersLock = Any()
+    private val processedDeletionMarkers = object : LinkedHashMap<String, Unit>(
+        MAX_PROCESSED_DELETION_MARKERS,
+        0.75f,
+        true
+    ) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Unit>?): Boolean =
+            size > MAX_PROCESSED_DELETION_MARKERS
+    }
+
     suspend fun ingestNotification(input: NotificationInput): IngestOutcome {
         val settings = preferences.settings.value
         val existingAccount = persistence.getSourceAccount(input.packageName, input.profileId)
@@ -243,8 +253,10 @@ class MessageRepository internal constructor(
 
         val (defaultLabel, defaultBadge) = defaultSourceAccountMeta(input.packageName, input.profileId)
         val nowMs = clockMs()
+        val newlyProcessedDeletionMarkers = LinkedHashSet<String>()
 
-        return persistence.inTransaction {
+        val outcome = persistence.inTransaction {
+            newlyProcessedDeletionMarkers.clear()
             val accountEntity = existingAccount ?: persistence.upsertSourceAccountAndGet(
                 packageName = input.packageName,
                 profileId = input.profileId,
@@ -278,8 +290,28 @@ class MessageRepository internal constructor(
 
             for ((threadKey, threadParsed) in parsedMessages.groupBy { it.threadKey }) {
                 threadKeys += threadKey
+                val effectiveParsed = threadParsed.filter { parsed ->
+                    if (!parsed.isDeletionMarker) {
+                        true
+                    } else {
+                        val markerFingerprint = MessageFingerprinter.fingerprint(
+                            sourceAccountId = account.id,
+                            threadKey = parsed.threadKey,
+                            sender = parsed.sender,
+                            text = parsed.text,
+                            sentAt = parsed.sentAt
+                        )
+                        if (isDeletionMarkerProcessed(markerFingerprint)) {
+                            false
+                        } else {
+                            newlyProcessedDeletionMarkers += markerFingerprint
+                            true
+                        }
+                    }
+                }
+
                 val existingConv = persistence.getConversation(account.id, threadKey)
-                if (existingConv != null) {
+                if (existingConv != null && effectiveParsed.isNotEmpty()) {
                     val activeSnapshots = persistence.getRecentActiveMessages(
                         conversationId = existingConv.id,
                         limit = RECENT_ACTIVE_MESSAGE_LIMIT
@@ -293,7 +325,7 @@ class MessageRepository internal constructor(
                     }
                     val retracted = DeletionDetector.detectRetractedFingerprints(
                         input = input,
-                        parsed = threadParsed,
+                        parsed = effectiveParsed,
                         activeThreadMessages = activeSnapshots
                     )
                     if (retracted.isNotEmpty()) {
@@ -301,7 +333,7 @@ class MessageRepository internal constructor(
                     }
                 }
 
-                val deliverableMessages = threadParsed.filterNot { it.isDeletionMarker }
+                val deliverableMessages = effectiveParsed.filterNot { it.isDeletionMarker }
                 if (deliverableMessages.isEmpty()) {
                     continue
                 }
@@ -396,6 +428,22 @@ class MessageRepository internal constructor(
                 deletedCount = deletedCount
             )
         }
+        recordProcessedDeletionMarkers(newlyProcessedDeletionMarkers)
+        return outcome
+    }
+
+    private fun isDeletionMarkerProcessed(fingerprint: String): Boolean =
+        synchronized(processedDeletionMarkersLock) {
+            processedDeletionMarkers.containsKey(fingerprint)
+        }
+
+    private fun recordProcessedDeletionMarkers(fingerprints: Collection<String>) {
+        if (fingerprints.isEmpty()) return
+        synchronized(processedDeletionMarkersLock) {
+            for (fingerprint in fingerprints) {
+                processedDeletionMarkers[fingerprint] = Unit
+            }
+        }
     }
 
     fun searchMessages(
@@ -464,6 +512,7 @@ class MessageRepository internal constructor(
         const val PKG_WHATSAPP_BUSINESS = "com.whatsapp.w4b"
         const val PKG_SLACK = "com.Slack"
         private const val RECENT_ACTIVE_MESSAGE_LIMIT = 50
+        private const val MAX_PROCESSED_DELETION_MARKERS = 1_000
 
         internal fun defaultSourceAccountMeta(packageName: String, profileId: Int): Pair<String, String> =
             when (packageName) {
