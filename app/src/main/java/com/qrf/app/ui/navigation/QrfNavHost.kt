@@ -3,10 +3,8 @@ package com.qrf.app.ui.navigation
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -29,9 +27,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import com.qrf.app.AppContainer
+import com.qrf.app.ui.CallsViewModel
 import com.qrf.app.ui.RulesViewModel
-import com.qrf.app.ui.components.EmptyStateCard
 import com.qrf.app.ui.components.QrfIcons
+import com.qrf.app.ui.screens.CallsScreen
 import com.qrf.app.ui.screens.DeletedScreen
 import com.qrf.app.ui.screens.InboxScreen
 import com.qrf.app.ui.screens.RulesScreen
@@ -58,14 +57,22 @@ fun QrfNavHost(
     var selectedTab by rememberSaveable { mutableStateOf(QrfTab.INBOX) }
     var openConversationId by rememberSaveable { mutableStateOf<Long?>(null) }
 
-    val rulesScope = rememberCoroutineScope()
-    val rulesViewModel = remember(container, rulesScope) {
+    val navScope = rememberCoroutineScope()
+    val rulesViewModel = remember(container, navScope) {
         RulesViewModel(
             repository = container.messageRepository,
             preferences = container.preferences,
             healthStatus = container.notificationHealthMonitor.status,
             onRefreshHealth = { container.notificationHealthMonitor.refresh() },
-            scope = rulesScope,
+            scope = navScope,
+            mutationScope = container.backgroundScope
+        )
+    }
+    val callsViewModel = remember(container, navScope) {
+        CallsViewModel(
+            repository = container.callRepository,
+            preferences = container.preferences,
+            scope = navScope,
             mutationScope = container.backgroundScope
         )
     }
@@ -143,7 +150,7 @@ fun QrfNavHost(
                         mutationScope = container.backgroundScope,
                         onOpenThread = { openConversationId = it }
                     )
-                    QrfTab.CALLS -> CallsPlaceholderScreen()
+                    QrfTab.CALLS -> CallsScreen(viewModel = callsViewModel)
                     QrfTab.DELETED -> DeletedScreen(
                         repository = container.messageRepository,
                         onOpenThread = { openConversationId = it }
@@ -156,31 +163,5 @@ fun QrfNavHost(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun CallsPlaceholderScreen() {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp)
-    ) {
-        Spacer(modifier = Modifier.height(12.dp))
-        Text(
-            text = "Calls",
-            style = MaterialTheme.typography.headlineMedium,
-            color = QrfColors.TextPrimary
-        )
-        Text(
-            text = "On-device call screening",
-            style = MaterialTheme.typography.bodyMedium,
-            color = QrfColors.TextSecondary
-        )
-        Spacer(modifier = Modifier.height(14.dp))
-        EmptyStateCard(
-            title = "Calls screen coming in Task 9",
-            body = "Call screening, repeat-caller breakthrough, and Auto-SMS are active in the background. The allow/block list manager and screened call log land in Task 9."
-        )
     }
 }
