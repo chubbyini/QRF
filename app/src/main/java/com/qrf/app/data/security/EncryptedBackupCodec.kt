@@ -270,7 +270,9 @@ object BackupPreferencesCodec {
         appendNullableStringField("pinHash", settings.pinHash); append(',')
         appendField("edgePanelEnabled", settings.edgePanelEnabled); append(',')
         appendField("edgePanelOnRight", settings.edgePanelOnRight); append(',')
-        appendField("edgePanelVerticalFraction", settings.edgePanelVerticalFraction)
+        appendField("edgePanelVerticalFraction", settings.edgePanelVerticalFraction); append(',')
+        appendField("whatsappCallScreeningEnabled", settings.whatsappCallScreeningEnabled); append(',')
+        appendField("whatsappCallDeclineByDefault", settings.whatsappCallDeclineByDefault)
         append('}')
     }
 
@@ -330,7 +332,11 @@ object BackupPreferencesCodec {
             pinHash = map.optionalNullableString("pinHash", defaults.pinHash),
             edgePanelEnabled = map.optionalBoolean("edgePanelEnabled") ?: defaults.edgePanelEnabled,
             edgePanelOnRight = map.optionalBoolean("edgePanelOnRight") ?: defaults.edgePanelOnRight,
-            edgePanelVerticalFraction = edgeFractionRaw.coerceIn(0f, 1f)
+            edgePanelVerticalFraction = edgeFractionRaw.coerceIn(0f, 1f),
+            whatsappCallScreeningEnabled = map.optionalBoolean("whatsappCallScreeningEnabled")
+                ?: defaults.whatsappCallScreeningEnabled,
+            whatsappCallDeclineByDefault = map.optionalBoolean("whatsappCallDeclineByDefault")
+                ?: defaults.whatsappCallDeclineByDefault
         )
     }
 

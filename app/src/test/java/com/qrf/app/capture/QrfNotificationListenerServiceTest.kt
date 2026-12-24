@@ -1,11 +1,20 @@
 package com.qrf.app.capture
 
+import com.qrf.app.domain.calls.WhatsAppCallInput
+import com.qrf.app.domain.model.CallDecision
 import com.qrf.app.domain.triage.DeletionDetector
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class QrfNotificationListenerServiceTest {
 
     @Test
@@ -21,4 +30,139 @@ class QrfNotificationListenerServiceTest {
         assertTrue(QrfNotificationListenerService.handleNotificationRemoved(DeletionDetector.REASON_LISTENER_CANCEL))
         assertFalse(QrfNotificationListenerService.handleNotificationRemoved(999))
     }
+
+    @Test
+    fun `in-place update from incoming to ongoing or missed ends active call and skips ongoing ingestion`() {
+        val activeKeys = ConcurrentHashMap.newKeySet<String>()
+        val endedKeys = mutableListOf<String>()
+        activeKeys.add("wa-key-1")
+
+        val ongoingSkip = QrfNotificationListenerService.handleNonIncomingWhatsAppNotification(
+            sbnKey = "wa-key-1",
+            input = WhatsAppCallInput(
+                packageName = "com.whatsapp",
+                profileId = 0,
+                category = "call",
+                title = "Ada Obi",
+                text = "Ongoing voice call",
+                actionLabels = listOf("Hang up")
+            ),
+            activeCallKeys = activeKeys,
+            onCallEnded = { endedKeys += it }
+        )
+        assertTrue(ongoingSkip)
+        assertFalse(activeKeys.contains("wa-key-1"))
+        assertEquals(listOf("wa-key-1"), endedKeys)
+
+        activeKeys.add("wa-key-2")
+        val missedSkip = QrfNotificationListenerService.handleNonIncomingWhatsAppNotification(
+            sbnKey = "wa-key-2",
+            input = WhatsAppCallInput(
+                packageName = "com.whatsapp",
+                profileId = 0,
+                category = "call",
+                title = "Ada Obi",
+                text = "Missed voice call",
+                actionLabels = listOf("Call back", "Message")
+            ),
+            activeCallKeys = activeKeys,
+            onCallEnded = { endedKeys += it }
+        )
+        assertFalse(missedSkip)
+        assertFalse(activeKeys.contains("wa-key-2"))
+        assertEquals(listOf("wa-key-1", "wa-key-2"), endedKeys)
+
+        // Regular chat notification from an untracked key leaves ingestion alone and does not end unrelated calls.
+        activeKeys.add("wa-key-3")
+        val chatSkip = QrfNotificationListenerService.handleNonIncomingWhatsAppNotification(
+            sbnKey = "wa-chat-1",
+            input = WhatsAppCallInput(
+                packageName = "com.whatsapp",
+                profileId = 0,
+                category = "msg",
+                title = "Ada Obi",
+                text = "On my way",
+                actionLabels = listOf("Reply", "Mark as read")
+            ),
+            activeCallKeys = activeKeys,
+            onCallEnded = { endedKeys += it }
+        )
+        assertFalse(chatSkip)
+        assertTrue(activeKeys.contains("wa-key-3"))
+        assertEquals(listOf("wa-key-1", "wa-key-2"), endedKeys)
+    }
+
+    @Test
+    fun `applyScreenedCallDecision falls back to silenceCall when declineCall returns false`() {
+        val activeKeys = ConcurrentHashMap.newKeySet<String>()
+        activeKeys.add("k-reject-fail")
+        val events = mutableListOf<String>()
+
+        QrfNotificationListenerService.applyScreenedCallDecision(
+            sbnKey = "k-reject-fail",
+            decision = CallDecision.REJECTED,
+            activeCallKeys = activeKeys,
+            declineCall = {
+                events += "decline:$it"
+                false
+            },
+            silenceCall = { events += "silence:$it" },
+            onCallEnded = { events += "end:$it" }
+        )
+        assertEquals(listOf("decline:k-reject-fail", "silence:k-reject-fail"), events)
+
+        events.clear()
+        activeKeys.add("k-reject-ok")
+        QrfNotificationListenerService.applyScreenedCallDecision(
+            sbnKey = "k-reject-ok",
+            decision = CallDecision.REJECTED,
+            activeCallKeys = activeKeys,
+            declineCall = {
+                events += "decline:$it"
+                true
+            },
+            silenceCall = { events += "silence:$it" },
+            onCallEnded = { events += "end:$it" }
+        )
+        assertEquals(listOf("decline:k-reject-ok"), events)
+    }
+
+    @Test
+    fun `90-second safety timer clears stale keys from activeWhatsAppCallKeys so reused key re-screens`() =
+        runTest(StandardTestDispatcher()) {
+            val activeKeys = ConcurrentHashMap.newKeySet<String>()
+            var filter = 1
+            val silencer = WhatsAppCallSilencer(
+                controller = object : CallAudioMuteController {
+                    override fun isDndAccessGranted(): Boolean = true
+                    override fun currentInterruptionFilter(): Int = filter
+                    override fun setInterruptionFilter(value: Int): Boolean {
+                        filter = value
+                        return true
+                    }
+                    override fun currentRingerMode(): Int = 2
+                    override fun setRingerMode(mode: Int): Boolean = true
+                    override fun currentRingVolume(): Int = 5
+                    override fun setRingVolume(volume: Int): Boolean = true
+                },
+                scope = backgroundScope,
+                safetyTimeoutMs = 90_000L
+            )
+            silencer.setOnKeysExpiredListener { expired ->
+                activeKeys.removeAll(expired)
+            }
+
+            assertTrue(activeKeys.add("reused-wa-key"))
+            silencer.silenceCall("reused-wa-key")
+            assertFalse(activeKeys.add("reused-wa-key"))
+
+            advanceTimeBy(90_000L)
+            runCurrent()
+
+            assertFalse(silencer.isMuted)
+            assertEquals(1, filter)
+            assertFalse(activeKeys.contains("reused-wa-key"))
+            // Reused sbn.key can now be screened again.
+            assertTrue(activeKeys.add("reused-wa-key"))
+        }
 }

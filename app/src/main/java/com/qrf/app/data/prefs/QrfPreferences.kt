@@ -54,7 +54,9 @@ data class QrfSettings(
     val pinHash: String? = null,
     val edgePanelEnabled: Boolean = false,
     val edgePanelOnRight: Boolean = true,
-    val edgePanelVerticalFraction: Float = QrfPreferences.DEFAULT_EDGE_PANEL_VERTICAL_FRACTION
+    val edgePanelVerticalFraction: Float = QrfPreferences.DEFAULT_EDGE_PANEL_VERTICAL_FRACTION,
+    val whatsappCallScreeningEnabled: Boolean = false,
+    val whatsappCallDeclineByDefault: Boolean = false
 )
 
 /**
@@ -198,6 +200,18 @@ class QrfPreferences internal constructor(
             }
         }
 
+    var whatsappCallScreeningEnabled: Boolean
+        get() = _settings.value.whatsappCallScreeningEnabled
+        set(value) = updateSettings(mapOf(KEY_WHATSAPP_CALL_SCREENING_ENABLED to value.toString())) {
+            it.copy(whatsappCallScreeningEnabled = value)
+        }
+
+    var whatsappCallDeclineByDefault: Boolean
+        get() = _settings.value.whatsappCallDeclineByDefault
+        set(value) = updateSettings(mapOf(KEY_WHATSAPP_CALL_DECLINE_BY_DEFAULT to value.toString())) {
+            it.copy(whatsappCallDeclineByDefault = value)
+        }
+
     fun replaceSettings(next: QrfSettings) {
         require(next.retentionDays >= 1) { "retentionDays must be at least 1" }
         require(next.repeatCallerConfig.thresholdCalls >= 1) { "thresholdCalls must be at least 1" }
@@ -232,7 +246,9 @@ class QrfPreferences internal constructor(
                 KEY_PIN_HASH to normalized.pinHash,
                 KEY_EDGE_PANEL_ENABLED to normalized.edgePanelEnabled.toString(),
                 KEY_EDGE_PANEL_ON_RIGHT to normalized.edgePanelOnRight.toString(),
-                KEY_EDGE_PANEL_VERTICAL_FRACTION to normalized.edgePanelVerticalFraction.toString()
+                KEY_EDGE_PANEL_VERTICAL_FRACTION to normalized.edgePanelVerticalFraction.toString(),
+                KEY_WHATSAPP_CALL_SCREENING_ENABLED to normalized.whatsappCallScreeningEnabled.toString(),
+                KEY_WHATSAPP_CALL_DECLINE_BY_DEFAULT to normalized.whatsappCallDeclineByDefault.toString()
             )
         ) { normalized }
     }
@@ -264,7 +280,9 @@ class QrfPreferences internal constructor(
             edgePanelVerticalFraction = readFloat(
                 KEY_EDGE_PANEL_VERTICAL_FRACTION,
                 DEFAULT_EDGE_PANEL_VERTICAL_FRACTION
-            ).coerceIn(0f, 1f)
+            ).coerceIn(0f, 1f),
+            whatsappCallScreeningEnabled = readBoolean(KEY_WHATSAPP_CALL_SCREENING_ENABLED, false),
+            whatsappCallDeclineByDefault = readBoolean(KEY_WHATSAPP_CALL_DECLINE_BY_DEFAULT, false)
         )
     }
 
@@ -333,5 +351,7 @@ class QrfPreferences internal constructor(
         private const val KEY_EDGE_PANEL_ENABLED = "edge_panel_enabled"
         private const val KEY_EDGE_PANEL_ON_RIGHT = "edge_panel_on_right"
         private const val KEY_EDGE_PANEL_VERTICAL_FRACTION = "edge_panel_vertical_fraction"
+        private const val KEY_WHATSAPP_CALL_SCREENING_ENABLED = "whatsapp_call_screening_enabled"
+        private const val KEY_WHATSAPP_CALL_DECLINE_BY_DEFAULT = "whatsapp_call_decline_by_default"
     }
 }
