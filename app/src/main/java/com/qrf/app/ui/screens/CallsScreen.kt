@@ -74,6 +74,8 @@ import com.qrf.app.domain.model.CallDecision
 import com.qrf.app.domain.model.CallListType
 import com.qrf.app.domain.model.CallMode
 import com.qrf.app.domain.model.RepeatCallerConfig
+import com.qrf.app.ui.AddCallEntryResult
+import com.qrf.app.ui.AutoSmsUpdateResult
 import com.qrf.app.ui.CallsUiState
 import com.qrf.app.ui.CallsViewModel
 import com.qrf.app.ui.components.EmptyStateCard
@@ -91,6 +93,12 @@ private data class PickedContactNumbers(
     val numbers: List<String>
 )
 
+private data class EntryFeedback(
+    val message: String,
+    val isWarning: Boolean = false
+)
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CallsScreen(
     viewModel: CallsViewModel,
@@ -123,11 +131,43 @@ fun CallsScreen(
     var numberInput by rememberSaveable { mutableStateOf("") }
     var nameInput by rememberSaveable { mutableStateOf("") }
     var blockRejectInsteadOfSilence by rememberSaveable { mutableStateOf(false) }
-    var entryFeedback by remember { mutableStateOf<String?>(null) }
+    var entryFeedback by remember { mutableStateOf<EntryFeedback?>(null) }
+    var autoSmsFeedback by remember { mutableStateOf<String?>(null) }
     var pendingPickAfterGrant by remember { mutableStateOf(false) }
     var multiNumberContact by remember { mutableStateOf<PickedContactNumbers?>(null) }
     var showRepeatDialog by remember { mutableStateOf(false) }
     var showAutoSmsDialog by remember { mutableStateOf(false) }
+
+    val handleAddResult: (AddCallEntryResult, Boolean) -> Unit = { result, clearManualInputs ->
+        when (result) {
+            is AddCallEntryResult.Added -> {
+                if (clearManualInputs) {
+                    numberInput = ""
+                    nameInput = ""
+                }
+                entryFeedback = if (result.blockPrecedenceWarning) {
+                    EntryFeedback(
+                        message = "Added ${result.normalizedNumber} to Allow list, but it is also in the Block list (Block takes precedence).",
+                        isWarning = true
+                    )
+                } else {
+                    null
+                }
+            }
+            is AddCallEntryResult.Duplicate -> {
+                val listLabel = if (result.listType == CallListType.ALLOW) "Allow" else "Block"
+                entryFeedback = EntryFeedback(
+                    message = "${result.normalizedNumber} is already in the $listLabel list.",
+                    isWarning = true
+                )
+            }
+            AddCallEntryResult.InvalidNumber -> {
+                entryFeedback = EntryFeedback(
+                    message = "Enter a valid phone number (shortcodes and private numbers cannot be listed)."
+                )
+            }
+        }
+    }
 
     val pickContactLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickContact()
@@ -138,17 +178,18 @@ fun CallsScreen(
                 resolveContactNumbers(context, contactUri)
             }
             if (resolved == null || resolved.numbers.isEmpty()) {
-                entryFeedback = "Selected contact has no valid phone number."
+                entryFeedback = EntryFeedback("Selected contact has no valid phone number.")
                 return@launch
             }
             if (resolved.numbers.size == 1) {
-                val added = viewModel.addCallEntry(
+                viewModel.addCallEntry(
                     rawNumber = resolved.numbers.first(),
                     displayName = resolved.displayName,
                     listType = selectedListType,
                     rejectInsteadOfSilence = selectedListType == CallListType.BLOCK && blockRejectInsteadOfSilence
-                )
-                entryFeedback = if (added) null else "Could not normalize contact number."
+                ) { result ->
+                    handleAddResult(result, false)
+                }
             } else {
                 multiNumberContact = resolved
             }
@@ -164,7 +205,7 @@ fun CallsScreen(
         if (granted && shouldPick) {
             pickContactLauncher.launch(null)
         } else if (!granted && shouldPick) {
-            entryFeedback = "Contacts permission is needed to pick a contact."
+            entryFeedback = EntryFeedback("Contacts permission is needed to pick a contact.")
         }
     }
 
@@ -182,12 +223,12 @@ fun CallsScreen(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Column {
+                Column(modifier = Modifier.align(Alignment.CenterVertically)) {
                     Text(
                         text = "Calls",
                         style = MaterialTheme.typography.headlineMedium,
@@ -203,7 +244,8 @@ fun CallsScreen(
                     text = state.callMode.shortLabel(),
                     textColor = QrfColors.AccentPrimary,
                     backgroundColor = QrfColors.AccentPrimaryMuted,
-                    borderColor = QrfColors.AccentPrimary.copy(alpha = 0.25f)
+                    borderColor = QrfColors.AccentPrimary.copy(alpha = 0.25f),
+                    modifier = Modifier.align(Alignment.CenterVertically)
                 )
             }
             Spacer(modifier = Modifier.height(6.dp))
@@ -251,18 +293,13 @@ fun CallsScreen(
                 onNameChange = { nameInput = it },
                 onToggleBlockReject = { blockRejectInsteadOfSilence = it },
                 onAddManual = {
-                    val added = viewModel.addCallEntry(
+                    viewModel.addCallEntry(
                         rawNumber = numberInput,
                         displayName = nameInput,
                         listType = selectedListType,
                         rejectInsteadOfSilence = selectedListType == CallListType.BLOCK && blockRejectInsteadOfSilence
-                    )
-                    if (added) {
-                        numberInput = ""
-                        nameInput = ""
-                        entryFeedback = null
-                    } else {
-                        entryFeedback = "Enter a valid phone number (shortcodes and private numbers cannot be listed)."
+                    ) { result ->
+                        handleAddResult(result, true)
                     }
                 },
                 onPickContact = {
@@ -298,40 +335,59 @@ fun CallsScreen(
             AutoSmsCard(
                 config = state.autoSmsConfig,
                 hasSendSms = hasSendSms,
+                feedback = autoSmsFeedback,
                 onToggleEnabled = { enabled ->
-                    viewModel.updateAutoSmsConfig(
-                        enabled = enabled,
-                        template = state.autoSmsConfig.template,
-                        cooldownMinutes = state.autoSmsConfig.cooldownMinutes
-                    )
-                    if (enabled && !hasSendSms) {
-                        sendSmsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
+                    when (
+                        viewModel.updateAutoSmsConfig(
+                            enabled = enabled,
+                            template = state.autoSmsConfig.template,
+                            cooldownMinutes = state.autoSmsConfig.cooldownMinutes
+                        )
+                    ) {
+                        AutoSmsUpdateResult.Saved -> {
+                            autoSmsFeedback = null
+                            if (enabled && !hasSendSms) {
+                                sendSmsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
+                            }
+                        }
+                        AutoSmsUpdateResult.BlankTemplateWhenEnabled -> {
+                            autoSmsFeedback = "Enter an Auto-SMS message before enabling."
+                            showAutoSmsDialog = true
+                        }
+                        AutoSmsUpdateResult.InvalidCooldown -> {
+                            autoSmsFeedback = "Cooldown minutes must be 0 or greater."
+                        }
                     }
                 },
                 onRequestSmsPermission = {
                     sendSmsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
                 },
-                onConfigure = { showAutoSmsDialog = true }
+                onConfigure = {
+                    autoSmsFeedback = null
+                    showAutoSmsDialog = true
+                }
             )
         }
 
         // Screened call log header
         item {
             Spacer(modifier = Modifier.height(4.dp))
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
                     text = "Screened calls",
                     style = MaterialTheme.typography.titleLarge,
-                    color = QrfColors.TextPrimary
+                    color = QrfColors.TextPrimary,
+                    modifier = Modifier.align(Alignment.CenterVertically)
                 )
                 StatusPill(
                     text = "${state.callLog.size}",
                     textColor = QrfColors.TextSecondary,
-                    backgroundColor = QrfColors.SurfaceElevated
+                    backgroundColor = QrfColors.SurfaceElevated,
+                    modifier = Modifier.align(Alignment.CenterVertically)
                 )
             }
         }
@@ -360,13 +416,14 @@ fun CallsScreen(
             listType = selectedListType,
             onDismiss = { multiNumberContact = null },
             onSelectNumber = { chosen ->
-                val added = viewModel.addCallEntry(
+                viewModel.addCallEntry(
                     rawNumber = chosen,
                     displayName = pickedMultiple.displayName,
                     listType = selectedListType,
                     rejectInsteadOfSilence = selectedListType == CallListType.BLOCK && blockRejectInsteadOfSilence
-                )
-                entryFeedback = if (added) null else "Could not normalize selected number."
+                ) { result ->
+                    handleAddResult(result, false)
+                }
                 multiNumberContact = null
             }
         )
@@ -392,12 +449,24 @@ fun CallsScreen(
             current = state.autoSmsConfig,
             onDismiss = { showAutoSmsDialog = false },
             onSave = { template, cooldownMinutes ->
-                viewModel.updateAutoSmsConfig(
-                    enabled = state.autoSmsConfig.enabled,
-                    template = template,
-                    cooldownMinutes = cooldownMinutes
-                )
-                showAutoSmsDialog = false
+                when (
+                    viewModel.updateAutoSmsConfig(
+                        enabled = state.autoSmsConfig.enabled,
+                        template = template,
+                        cooldownMinutes = cooldownMinutes
+                    )
+                ) {
+                    AutoSmsUpdateResult.Saved -> {
+                        autoSmsFeedback = null
+                        showAutoSmsDialog = false
+                    }
+                    AutoSmsUpdateResult.BlankTemplateWhenEnabled -> {
+                        autoSmsFeedback = "Enter an Auto-SMS message before enabling."
+                    }
+                    AutoSmsUpdateResult.InvalidCooldown -> {
+                        autoSmsFeedback = "Cooldown minutes must be 0 or greater."
+                    }
+                }
             }
         )
     }
@@ -479,19 +548,21 @@ private fun ScreeningModeCard(
 
         if (state.allowAllSavedContacts && !hasReadContacts) {
             Spacer(modifier = Modifier.height(8.dp))
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 StatusPill(
                     text = "Contacts permission needed",
                     textColor = QrfColors.AccentWarning,
-                    backgroundColor = QrfColors.AccentWarningMuted
+                    backgroundColor = QrfColors.AccentWarningMuted,
+                    modifier = Modifier.align(Alignment.CenterVertically)
                 )
                 TextButton(
                     onClick = onRequestContactsPermission,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.align(Alignment.CenterVertically)
                 ) {
                     Text("Grant", color = QrfColors.AccentPrimary, style = MaterialTheme.typography.labelLarge)
                 }
@@ -529,6 +600,7 @@ private fun ScreeningModeCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AllowBlockListCard(
     selectedListType: CallListType,
@@ -537,7 +609,7 @@ private fun AllowBlockListCard(
     numberInput: String,
     nameInput: String,
     blockRejectInsteadOfSilence: Boolean,
-    feedback: String?,
+    feedback: EntryFeedback?,
     onSelectListType: (CallListType) -> Unit,
     onNumberChange: (String) -> Unit,
     onNameChange: (String) -> Unit,
@@ -549,20 +621,22 @@ private fun AllowBlockListCard(
     val activeEntries = if (selectedListType == CallListType.ALLOW) allowEntries else blockEntries
 
     QrfCard {
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text(
                 text = "Allow & Block lists",
                 style = MaterialTheme.typography.titleMedium,
-                color = QrfColors.TextPrimary
+                color = QrfColors.TextPrimary,
+                modifier = Modifier.align(Alignment.CenterVertically)
             )
             StatusPill(
                 text = "${allowEntries.size} allow · ${blockEntries.size} block",
                 textColor = QrfColors.TextSecondary,
-                backgroundColor = QrfColors.SurfaceElevated
+                backgroundColor = QrfColors.SurfaceElevated,
+                modifier = Modifier.align(Alignment.CenterVertically)
             )
         }
         Spacer(modifier = Modifier.height(8.dp))
@@ -631,9 +705,9 @@ private fun AllowBlockListCard(
         if (feedback != null) {
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = feedback,
+                text = feedback.message,
                 style = MaterialTheme.typography.labelMedium,
-                color = QrfColors.AccentDanger
+                color = if (feedback.isWarning) QrfColors.AccentWarning else QrfColors.AccentDanger
             )
         }
 
@@ -713,7 +787,8 @@ private fun CallEntryRow(
                         style = MaterialTheme.typography.titleSmall,
                         color = QrfColors.TextPrimary,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                     if (entry.listType == CallListType.BLOCK && entry.rejectInsteadOfSilence) {
                         StatusPill(
@@ -746,6 +821,7 @@ private fun CallEntryRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RepeatCallerCard(
     config: RepeatCallerConfig,
@@ -759,19 +835,21 @@ private fun RepeatCallerCard(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
                         text = "Repeat-caller breakthrough",
                         style = MaterialTheme.typography.titleMedium,
-                        color = QrfColors.TextPrimary
+                        color = QrfColors.TextPrimary,
+                        modifier = Modifier.align(Alignment.CenterVertically)
                     )
                     StatusPill(
                         text = "${config.thresholdCalls} in ${config.windowMinutes}m",
                         textColor = if (config.enabled) QrfColors.AccentHealthy else QrfColors.TextSecondary,
-                        backgroundColor = if (config.enabled) QrfColors.AccentHealthyMuted else QrfColors.SurfaceElevated
+                        backgroundColor = if (config.enabled) QrfColors.AccentHealthyMuted else QrfColors.SurfaceElevated,
+                        modifier = Modifier.align(Alignment.CenterVertically)
                     )
                 }
                 Spacer(modifier = Modifier.height(4.dp))
@@ -806,10 +884,12 @@ private fun RepeatCallerCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AutoSmsCard(
     config: AutoSmsConfig,
     hasSendSms: Boolean,
+    feedback: String?,
     onToggleEnabled: (Boolean) -> Unit,
     onRequestSmsPermission: () -> Unit,
     onConfigure: () -> Unit
@@ -821,19 +901,21 @@ private fun AutoSmsCard(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
                         text = "Auto-SMS",
                         style = MaterialTheme.typography.titleMedium,
-                        color = QrfColors.TextPrimary
+                        color = QrfColors.TextPrimary,
+                        modifier = Modifier.align(Alignment.CenterVertically)
                     )
                     StatusPill(
                         text = "${config.cooldownMinutes}m cooldown",
                         textColor = if (config.enabled) QrfColors.AccentPrimary else QrfColors.TextSecondary,
-                        backgroundColor = if (config.enabled) QrfColors.AccentPrimaryMuted else QrfColors.SurfaceElevated
+                        backgroundColor = if (config.enabled) QrfColors.AccentPrimaryMuted else QrfColors.SurfaceElevated,
+                        modifier = Modifier.align(Alignment.CenterVertically)
                     )
                 }
                 Spacer(modifier = Modifier.height(4.dp))
@@ -853,18 +935,31 @@ private fun AutoSmsCard(
             )
         }
 
+        if (feedback != null) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = feedback,
+                style = MaterialTheme.typography.labelMedium,
+                color = QrfColors.AccentDanger
+            )
+        }
+
         Spacer(modifier = Modifier.height(8.dp))
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             StatusPill(
                 text = if (hasSendSms) "SEND_SMS granted" else "SEND_SMS permission required",
                 textColor = if (hasSendSms) QrfColors.AccentHealthy else QrfColors.AccentWarning,
-                backgroundColor = if (hasSendSms) QrfColors.AccentHealthyMuted else QrfColors.AccentWarningMuted
+                backgroundColor = if (hasSendSms) QrfColors.AccentHealthyMuted else QrfColors.AccentWarningMuted,
+                modifier = Modifier.align(Alignment.CenterVertically)
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.align(Alignment.CenterVertically)
+            ) {
                 if (!hasSendSms) {
                     TextButton(
                         onClick = onRequestSmsPermission,
@@ -1096,6 +1191,10 @@ private fun AutoSmsConfigDialog(
     var templateInput by remember { mutableStateOf(current.template) }
     var cooldownInput by remember { mutableStateOf(current.cooldownMinutes.toString()) }
     val cooldownPresets = listOf(0, 15, 30, 60)
+    val templateValid = templateInput.isNotBlank()
+    val cooldown = cooldownInput.toIntOrNull()
+    val cooldownValid = cooldown != null && cooldown >= 0
+    val valid = templateValid && cooldownValid
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1110,11 +1209,19 @@ private fun AutoSmsConfigDialog(
                     value = templateInput,
                     onValueChange = { templateInput = it },
                     label = { Text("SMS message") },
+                    isError = !templateValid,
                     minLines = 2,
                     maxLines = 4,
                     modifier = Modifier.fillMaxWidth(),
                     colors = callTextFieldColors()
                 )
+                if (!templateValid) {
+                    Text(
+                        text = "SMS message cannot be blank.",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = QrfColors.AccentDanger
+                    )
+                }
                 TextButton(
                     onClick = { templateInput = QrfPreferences.DEFAULT_AUTO_SMS_TEMPLATE },
                     contentPadding = PaddingValues(0.dp)
@@ -1135,11 +1242,19 @@ private fun AutoSmsConfigDialog(
                     value = cooldownInput,
                     onValueChange = { cooldownInput = it.filter(Char::isDigit) },
                     label = { Text("Cooldown minutes (min 0)") },
+                    isError = !cooldownValid,
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth(),
                     colors = callTextFieldColors()
                 )
+                if (!cooldownValid) {
+                    Text(
+                        text = "Enter a cooldown of 0 minutes or more.",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = QrfColors.AccentDanger
+                    )
+                }
             }
         },
         dismissButton = {
@@ -1148,8 +1263,6 @@ private fun AutoSmsConfigDialog(
             }
         },
         confirmButton = {
-            val cooldown = cooldownInput.toIntOrNull()
-            val valid = cooldown != null && cooldown >= 0
             Button(
                 onClick = { if (valid) onSave(templateInput, cooldown!!) },
                 enabled = valid,

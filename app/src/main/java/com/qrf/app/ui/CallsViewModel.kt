@@ -31,6 +31,28 @@ data class CallsUiState(
     val callLog: List<CallLogEntity> = emptyList()
 )
 
+sealed interface AddCallEntryResult {
+    data class Added(
+        val id: Long,
+        val normalizedNumber: String,
+        val listType: CallListType,
+        val blockPrecedenceWarning: Boolean = false
+    ) : AddCallEntryResult
+
+    data class Duplicate(
+        val normalizedNumber: String,
+        val listType: CallListType
+    ) : AddCallEntryResult
+
+    data object InvalidNumber : AddCallEntryResult
+}
+
+sealed interface AutoSmsUpdateResult {
+    data object Saved : AutoSmsUpdateResult
+    data object BlankTemplateWhenEnabled : AutoSmsUpdateResult
+    data object InvalidCooldown : AutoSmsUpdateResult
+}
+
 /**
  * Pure-Kotlin state holder for the Calls screen.
  * Exposes live screening policies, Allow/Block lists, Repeat-Caller & Auto-SMS config,
@@ -39,7 +61,7 @@ data class CallsUiState(
 class CallsViewModel(
     private val repository: CallRepository,
     private val preferences: QrfPreferences,
-    scope: CoroutineScope,
+    private val scope: CoroutineScope,
     private val mutationScope: CoroutineScope = scope
 ) {
     val uiState: StateFlow<CallsUiState> = combine(
@@ -108,39 +130,63 @@ class CallsViewModel(
         enabled: Boolean,
         template: String,
         cooldownMinutes: Int
-    ) {
-        if (cooldownMinutes < 0) return
+    ): AutoSmsUpdateResult {
+        if (cooldownMinutes < 0) return AutoSmsUpdateResult.InvalidCooldown
+        val trimmedTemplate = template.trim()
+        if (enabled && trimmedTemplate.isEmpty()) {
+            return AutoSmsUpdateResult.BlankTemplateWhenEnabled
+        }
         preferences.autoSmsConfig = AutoSmsConfig(
             enabled = enabled,
-            template = template.trim(),
+            template = trimmedTemplate,
             cooldownMinutes = cooldownMinutes
         )
+        return AutoSmsUpdateResult.Saved
     }
 
-    fun updateAutoSmsConfig(config: AutoSmsConfig) {
+    fun updateAutoSmsConfig(config: AutoSmsConfig): AutoSmsUpdateResult =
         updateAutoSmsConfig(
             enabled = config.enabled,
             template = config.template,
             cooldownMinutes = config.cooldownMinutes
         )
-    }
 
     fun addCallEntry(
         rawNumber: String,
         displayName: String,
         listType: CallListType,
-        rejectInsteadOfSilence: Boolean = false
-    ): Boolean {
-        val normalized = PhoneNormalizer.normalize(rawNumber) ?: return false
+        rejectInsteadOfSilence: Boolean = false,
+        onResult: (AddCallEntryResult) -> Unit = {}
+    ) {
+        val normalized = PhoneNormalizer.normalize(rawNumber)
+        if (normalized == null) {
+            onResult(AddCallEntryResult.InvalidNumber)
+            return
+        }
         mutationScope.launch {
-            repository.addEntry(
+            val insertedId = repository.addEntry(
                 rawNumber = normalized,
                 displayName = displayName.trim(),
                 listType = listType,
                 rejectInsteadOfSilence = rejectInsteadOfSilence
             )
+            val result = if (insertedId == null) {
+                AddCallEntryResult.Duplicate(
+                    normalizedNumber = normalized,
+                    listType = listType
+                )
+            } else {
+                val blockPrecedenceWarning = listType == CallListType.ALLOW &&
+                    normalized in repository.refreshSnapshot().blockEntries
+                AddCallEntryResult.Added(
+                    id = insertedId,
+                    normalizedNumber = normalized,
+                    listType = listType,
+                    blockPrecedenceWarning = blockPrecedenceWarning
+                )
+            }
+            scope.launch { onResult(result) }
         }
-        return true
     }
 
     fun removeCallEntry(id: Long) {

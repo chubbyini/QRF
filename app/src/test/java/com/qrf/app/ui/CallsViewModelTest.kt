@@ -161,19 +161,29 @@ class CallsViewModelTest {
             )
             runCurrent()
 
-            assertFalse(viewModel.addCallEntry("321", "Shortcode", CallListType.ALLOW))
-            assertFalse(viewModel.addCallEntry("Private", "Hidden", CallListType.BLOCK))
-
-            assertTrue(viewModel.addCallEntry("0801 234 5678", "Ada", CallListType.ALLOW))
-            assertTrue(
-                viewModel.addCallEntry(
-                    rawNumber = "0809-876-5432",
-                    displayName = "",
-                    listType = CallListType.BLOCK,
-                    rejectInsteadOfSilence = true
-                )
+            val results = mutableListOf<AddCallEntryResult>()
+            viewModel.addCallEntry("321", "Shortcode", CallListType.ALLOW) { results += it }
+            viewModel.addCallEntry("Private", "Hidden", CallListType.BLOCK) { results += it }
+            assertEquals(
+                listOf(AddCallEntryResult.InvalidNumber, AddCallEntryResult.InvalidNumber),
+                results
             )
+
+            results.clear()
+            viewModel.addCallEntry("0801 234 5678", "Ada", CallListType.ALLOW) { results += it }
+            viewModel.addCallEntry(
+                rawNumber = "0809-876-5432",
+                displayName = "",
+                listType = CallListType.BLOCK,
+                rejectInsteadOfSilence = true
+            ) { results += it }
             runCurrent()
+
+            assertEquals(2, results.size)
+            assertTrue(results[0] is AddCallEntryResult.Added)
+            assertFalse((results[0] as AddCallEntryResult.Added).blockPrecedenceWarning)
+            assertTrue(results[1] is AddCallEntryResult.Added)
+            assertFalse((results[1] as AddCallEntryResult.Added).blockPrecedenceWarning)
 
             val afterAdd = viewModel.uiState.value
             assertEquals(1, afterAdd.allowEntries.size)
@@ -194,6 +204,51 @@ class CallsViewModelTest {
         }
 
     @Test
+    fun `addCallEntry surfaces Duplicate on conflict and blockPrecedenceWarning when adding blocked number to Allow`() =
+        runTest(testDispatcher) {
+            val viewModel = CallsViewModel(
+                repository = repository,
+                preferences = preferences,
+                scope = backgroundScope
+            )
+            runCurrent()
+
+            val results = mutableListOf<AddCallEntryResult>()
+            viewModel.addCallEntry("0801 234 5678", "Ada", CallListType.ALLOW) { results += it }
+            runCurrent()
+
+            // Same normalized number with different formatting triggers Duplicate.
+            viewModel.addCallEntry("+2348012345678", "Ada Duplicate", CallListType.ALLOW) { results += it }
+            runCurrent()
+
+            // Adding a number to BLOCK then ALLOW surfaces blockPrecedenceWarning = true.
+            viewModel.addCallEntry("0809-876-5432", "Spam", CallListType.BLOCK) { results += it }
+            runCurrent()
+            viewModel.addCallEntry("+2348098765432", "Spam Override?", CallListType.ALLOW) { results += it }
+            runCurrent()
+
+            assertEquals(4, results.size)
+            val firstAdd = results[0] as AddCallEntryResult.Added
+            assertEquals("+2348012345678", firstAdd.normalizedNumber)
+            assertFalse(firstAdd.blockPrecedenceWarning)
+
+            assertEquals(
+                AddCallEntryResult.Duplicate(
+                    normalizedNumber = "+2348012345678",
+                    listType = CallListType.ALLOW
+                ),
+                results[1]
+            )
+
+            val blockAdd = results[2] as AddCallEntryResult.Added
+            assertFalse(blockAdd.blockPrecedenceWarning)
+
+            val allowWithBlockWarning = results[3] as AddCallEntryResult.Added
+            assertEquals("+2348098765432", allowWithBlockWarning.normalizedNumber)
+            assertTrue(allowWithBlockWarning.blockPrecedenceWarning)
+        }
+
+    @Test
     fun `updating repeat-caller and auto-sms configs persists valid values and ignores invalid bounds`() =
         runTest(testDispatcher) {
             val viewModel = CallsViewModel(
@@ -204,12 +259,13 @@ class CallsViewModelTest {
             runCurrent()
 
             viewModel.updateRepeatConfig(enabled = false, thresholdCalls = 3, windowMinutes = 10)
-            viewModel.updateAutoSmsConfig(
+            val savedSms = viewModel.updateAutoSmsConfig(
                 enabled = true,
                 template = "In a focus block, will call back.",
                 cooldownMinutes = 45
             )
             runCurrent()
+            assertEquals(AutoSmsUpdateResult.Saved, savedSms)
 
             val expectedRepeat = RepeatCallerConfig(enabled = false, thresholdCalls = 3, windowMinutes = 10)
             val expectedAutoSms = AutoSmsConfig(
@@ -225,11 +281,42 @@ class CallsViewModelTest {
             // Out-of-bounds updates must be ignored rather than throwing or corrupting state.
             viewModel.updateRepeatConfig(enabled = true, thresholdCalls = 0, windowMinutes = 10)
             viewModel.updateRepeatConfig(enabled = true, thresholdCalls = 5, windowMinutes = 0)
-            viewModel.updateAutoSmsConfig(enabled = true, template = "Valid", cooldownMinutes = -1)
+            assertEquals(
+                AutoSmsUpdateResult.InvalidCooldown,
+                viewModel.updateAutoSmsConfig(enabled = true, template = "Valid", cooldownMinutes = -1)
+            )
+            assertEquals(
+                AutoSmsUpdateResult.BlankTemplateWhenEnabled,
+                viewModel.updateAutoSmsConfig(enabled = true, template = "   ", cooldownMinutes = 30)
+            )
             runCurrent()
 
             assertEquals(expectedRepeat, preferences.repeatCallerConfig)
             assertEquals(expectedAutoSms, preferences.autoSmsConfig)
+        }
+
+    @Test
+    fun `enabling auto-sms with blank template is rejected while disabling with blank template is allowed`() =
+        runTest(testDispatcher) {
+            val viewModel = CallsViewModel(
+                repository = repository,
+                preferences = preferences,
+                scope = backgroundScope
+            )
+            runCurrent()
+
+            assertEquals(
+                AutoSmsUpdateResult.Saved,
+                viewModel.updateAutoSmsConfig(enabled = false, template = "   ", cooldownMinutes = 30)
+            )
+            assertEquals(
+                AutoSmsUpdateResult.BlankTemplateWhenEnabled,
+                viewModel.updateAutoSmsConfig(enabled = true, template = "", cooldownMinutes = 30)
+            )
+            runCurrent()
+
+            assertFalse(preferences.autoSmsConfig.enabled)
+            assertFalse(viewModel.uiState.value.autoSmsConfig.enabled)
         }
 
     @Test
@@ -245,7 +332,7 @@ class CallsViewModelTest {
             runCurrent()
 
             uiScope.coroutineContext[Job]!!.cancel()
-            assertTrue(viewModel.addCallEntry("+2348012345678", "Ada", CallListType.ALLOW))
+            viewModel.addCallEntry("+2348012345678", "Ada", CallListType.ALLOW)
             runCurrent()
 
             assertEquals(1, persistence.entries.size)
