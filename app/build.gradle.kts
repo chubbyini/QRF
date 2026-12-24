@@ -1,9 +1,24 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.compose.compiler)
     alias(libs.plugins.ksp)
 }
+
+val localProps = Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+val signingStoreFile = localProps.getProperty("qrf.signing.storeFile") ?: System.getenv("QRF_SIGNING_STORE_FILE")
+val signingStorePassword = localProps.getProperty("qrf.signing.storePassword") ?: System.getenv("QRF_SIGNING_STORE_PASSWORD")
+val signingKeyAlias = localProps.getProperty("qrf.signing.keyAlias") ?: System.getenv("QRF_SIGNING_KEY_ALIAS")
+val signingKeyPassword = localProps.getProperty("qrf.signing.keyPassword") ?: System.getenv("QRF_SIGNING_KEY_PASSWORD")
+val hasReleaseSigning = !signingStoreFile.isNullOrBlank() &&
+    !signingStorePassword.isNullOrBlank() &&
+    !signingKeyAlias.isNullOrBlank() &&
+    !signingKeyPassword.isNullOrBlank()
 
 android {
     namespace = "com.qrf.app"
@@ -18,9 +33,26 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(signingStoreFile!!)
+                storePassword = signingStorePassword
+                keyAlias = signingKeyAlias
+                keyPassword = signingKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+            signingConfigs.findByName("release")?.let { signingConfig = it }
             ndk {
                 abiFilters += "arm64-v8a"
             }
