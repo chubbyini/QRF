@@ -1,6 +1,7 @@
 package com.qrf.app.data.prefs
 
 import android.content.Context
+import android.content.SharedPreferences
 import com.qrf.app.data.security.KeystoreKeyManager
 import com.qrf.app.domain.model.AutoSmsConfig
 import com.qrf.app.domain.model.CallMode
@@ -9,6 +10,30 @@ import com.qrf.app.domain.model.RepeatCallerConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+
+internal interface PreferenceCipher {
+    fun encryptString(value: String): String
+    fun decryptString(encoded: String): String
+}
+
+internal interface KeyValueStore {
+    fun getString(key: String): String?
+    fun writeAll(updates: Map<String, String?>)
+}
+
+private class SharedPreferencesKeyValueStore(
+    private val prefs: SharedPreferences
+) : KeyValueStore {
+    override fun getString(key: String): String? = prefs.getString(key, null)
+
+    override fun writeAll(updates: Map<String, String?>) {
+        val editor = prefs.edit()
+        for ((key, value) in updates) {
+            if (value == null) editor.remove(key) else editor.putString(key, value)
+        }
+        check(editor.commit()) { "Failed to persist encrypted QRF preferences" }
+    }
+}
 
 data class QrfSettings(
     val focusMode: FocusMode = FocusMode.ALL,
@@ -34,158 +59,189 @@ data class QrfSettings(
 
 /**
  * Keystore-backed encrypted preferences store for QRF modes, lock state, and screening config.
+ *
+ * Decrypts persisted keys once during initialization and serves reads/writes from the
+ * in-memory [QrfSettings] snapshot so setters avoid redundant Keystore decrypt IPC calls.
  */
-class QrfPreferences(
-    context: Context,
-    private val keyManager: KeystoreKeyManager
+class QrfPreferences internal constructor(
+    private val store: KeyValueStore,
+    private val cipher: PreferenceCipher
 ) {
-    private val prefs = context.applicationContext.getSharedPreferences(
-        PREFS_NAME,
-        Context.MODE_PRIVATE
+    constructor(context: Context, keyManager: KeystoreKeyManager) : this(
+        store = SharedPreferencesKeyValueStore(
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        ),
+        cipher = keyManager
     )
+
     private val lock = Any()
-    private val _settings = MutableStateFlow(readSnapshot())
+    private val _settings = MutableStateFlow(loadSnapshot())
     val settings: StateFlow<QrfSettings> = _settings.asStateFlow()
 
     var focusMode: FocusMode
-        get() = readEnum(KEY_FOCUS_MODE, FocusMode.ALL)
-        set(value) = writeString(KEY_FOCUS_MODE, value.name)
+        get() = _settings.value.focusMode
+        set(value) = updateSettings(mapOf(KEY_FOCUS_MODE to value.name)) {
+            it.copy(focusMode = value)
+        }
 
     var callMode: CallMode
-        get() = readEnum(KEY_CALL_MODE, CallMode.ALLOW_LIST_ONLY)
-        set(value) = writeString(KEY_CALL_MODE, value.name)
+        get() = _settings.value.callMode
+        set(value) = updateSettings(mapOf(KEY_CALL_MODE to value.name)) {
+            it.copy(callMode = value)
+        }
 
     var appLockEnabled: Boolean
-        get() = readBoolean(KEY_APP_LOCK_ENABLED, false)
-        set(value) = writeBoolean(KEY_APP_LOCK_ENABLED, value)
+        get() = _settings.value.appLockEnabled
+        set(value) = updateSettings(mapOf(KEY_APP_LOCK_ENABLED to value.toString())) {
+            it.copy(appLockEnabled = value)
+        }
 
     var flagSecureEnabled: Boolean
-        get() = readBoolean(KEY_FLAG_SECURE_ENABLED, true)
-        set(value) = writeBoolean(KEY_FLAG_SECURE_ENABLED, value)
+        get() = _settings.value.flagSecureEnabled
+        set(value) = updateSettings(mapOf(KEY_FLAG_SECURE_ENABLED to value.toString())) {
+            it.copy(flagSecureEnabled = value)
+        }
 
     var retentionDays: Int
-        get() = readInt(KEY_RETENTION_DAYS, DEFAULT_RETENTION_DAYS).coerceAtLeast(1)
+        get() = _settings.value.retentionDays
         set(value) {
             require(value >= 1) { "retentionDays must be at least 1" }
-            writeInt(KEY_RETENTION_DAYS, value)
+            updateSettings(mapOf(KEY_RETENTION_DAYS to value.toString())) {
+                it.copy(retentionDays = value)
+            }
         }
 
     var dismissOriginalsGlobal: Boolean
-        get() = readBoolean(KEY_DISMISS_ORIGINALS_GLOBAL, false)
-        set(value) = writeBoolean(KEY_DISMISS_ORIGINALS_GLOBAL, value)
+        get() = _settings.value.dismissOriginalsGlobal
+        set(value) = updateSettings(mapOf(KEY_DISMISS_ORIGINALS_GLOBAL to value.toString())) {
+            it.copy(dismissOriginalsGlobal = value)
+        }
 
     var allowAllSavedContacts: Boolean
-        get() = readBoolean(KEY_ALLOW_ALL_SAVED_CONTACTS, false)
-        set(value) = writeBoolean(KEY_ALLOW_ALL_SAVED_CONTACTS, value)
+        get() = _settings.value.allowAllSavedContacts
+        set(value) = updateSettings(mapOf(KEY_ALLOW_ALL_SAVED_CONTACTS to value.toString())) {
+            it.copy(allowAllSavedContacts = value)
+        }
 
     var rejectInsteadOfSilenceDefault: Boolean
-        get() = readBoolean(KEY_REJECT_INSTEAD_OF_SILENCE, false)
-        set(value) = writeBoolean(KEY_REJECT_INSTEAD_OF_SILENCE, value)
+        get() = _settings.value.rejectInsteadOfSilenceDefault
+        set(value) = updateSettings(mapOf(KEY_REJECT_INSTEAD_OF_SILENCE to value.toString())) {
+            it.copy(rejectInsteadOfSilenceDefault = value)
+        }
 
     var repeatCallerConfig: RepeatCallerConfig
-        get() = RepeatCallerConfig(
-            enabled = readBoolean(KEY_REPEAT_CALLER_ENABLED, true),
-            thresholdCalls = readInt(KEY_REPEAT_CALLER_THRESHOLD, 5).coerceAtLeast(1),
-            windowMinutes = readInt(KEY_REPEAT_CALLER_WINDOW_MINUTES, 15).coerceAtLeast(1)
-        )
+        get() = _settings.value.repeatCallerConfig
         set(value) {
             require(value.thresholdCalls >= 1) { "thresholdCalls must be at least 1" }
             require(value.windowMinutes >= 1) { "windowMinutes must be at least 1" }
-            updateBatch { editor ->
-                editor.putString(KEY_REPEAT_CALLER_ENABLED, keyManager.encryptString(value.enabled.toString()))
-                editor.putString(KEY_REPEAT_CALLER_THRESHOLD, keyManager.encryptString(value.thresholdCalls.toString()))
-                editor.putString(KEY_REPEAT_CALLER_WINDOW_MINUTES, keyManager.encryptString(value.windowMinutes.toString()))
+            updateSettings(
+                mapOf(
+                    KEY_REPEAT_CALLER_ENABLED to value.enabled.toString(),
+                    KEY_REPEAT_CALLER_THRESHOLD to value.thresholdCalls.toString(),
+                    KEY_REPEAT_CALLER_WINDOW_MINUTES to value.windowMinutes.toString()
+                )
+            ) {
+                it.copy(repeatCallerConfig = value)
             }
         }
 
     var autoSmsConfig: AutoSmsConfig
-        get() = AutoSmsConfig(
-            enabled = readBoolean(KEY_AUTO_SMS_ENABLED, false),
-            template = readString(KEY_AUTO_SMS_TEMPLATE) ?: DEFAULT_AUTO_SMS_TEMPLATE,
-            cooldownMinutes = readInt(KEY_AUTO_SMS_COOLDOWN_MINUTES, 30).coerceAtLeast(0)
-        )
+        get() = _settings.value.autoSmsConfig
         set(value) {
             require(value.cooldownMinutes >= 0) { "cooldownMinutes must be non-negative" }
-            updateBatch { editor ->
-                editor.putString(KEY_AUTO_SMS_ENABLED, keyManager.encryptString(value.enabled.toString()))
-                editor.putString(KEY_AUTO_SMS_TEMPLATE, keyManager.encryptString(value.template))
-                editor.putString(KEY_AUTO_SMS_COOLDOWN_MINUTES, keyManager.encryptString(value.cooldownMinutes.toString()))
+            updateSettings(
+                mapOf(
+                    KEY_AUTO_SMS_ENABLED to value.enabled.toString(),
+                    KEY_AUTO_SMS_TEMPLATE to value.template,
+                    KEY_AUTO_SMS_COOLDOWN_MINUTES to value.cooldownMinutes.toString()
+                )
+            ) {
+                it.copy(autoSmsConfig = value)
             }
         }
 
     var sitrepTime: String
-        get() = readString(KEY_SITREP_TIME) ?: DEFAULT_SITREP_TIME
+        get() = _settings.value.sitrepTime
         set(value) {
             require(SITREP_TIME_REGEX.matches(value)) {
                 "sitrepTime must use 24-hour HH:mm format, got: $value"
             }
-            writeString(KEY_SITREP_TIME, value)
+            updateSettings(mapOf(KEY_SITREP_TIME to value)) {
+                it.copy(sitrepTime = value)
+            }
         }
 
     var pinHash: String?
-        get() = readString(KEY_PIN_HASH)
-        set(value) = writeString(KEY_PIN_HASH, value)
+        get() = _settings.value.pinHash
+        set(value) = updateSettings(mapOf(KEY_PIN_HASH to value)) {
+            it.copy(pinHash = value)
+        }
 
     var edgePanelEnabled: Boolean
-        get() = readBoolean(KEY_EDGE_PANEL_ENABLED, false)
-        set(value) = writeBoolean(KEY_EDGE_PANEL_ENABLED, value)
+        get() = _settings.value.edgePanelEnabled
+        set(value) = updateSettings(mapOf(KEY_EDGE_PANEL_ENABLED to value.toString())) {
+            it.copy(edgePanelEnabled = value)
+        }
 
     var edgePanelOnRight: Boolean
-        get() = readBoolean(KEY_EDGE_PANEL_ON_RIGHT, true)
-        set(value) = writeBoolean(KEY_EDGE_PANEL_ON_RIGHT, value)
+        get() = _settings.value.edgePanelOnRight
+        set(value) = updateSettings(mapOf(KEY_EDGE_PANEL_ON_RIGHT to value.toString())) {
+            it.copy(edgePanelOnRight = value)
+        }
 
     var edgePanelVerticalFraction: Float
-        get() = readFloat(KEY_EDGE_PANEL_VERTICAL_FRACTION, DEFAULT_EDGE_PANEL_VERTICAL_FRACTION)
-            .coerceIn(0f, 1f)
-        set(value) = writeString(KEY_EDGE_PANEL_VERTICAL_FRACTION, value.coerceIn(0f, 1f).toString())
+        get() = _settings.value.edgePanelVerticalFraction
+        set(value) {
+            val clamped = value.coerceIn(0f, 1f)
+            updateSettings(mapOf(KEY_EDGE_PANEL_VERTICAL_FRACTION to clamped.toString())) {
+                it.copy(edgePanelVerticalFraction = clamped)
+            }
+        }
 
-    private fun readSnapshot(): QrfSettings = synchronized(lock) {
+    private fun loadSnapshot(): QrfSettings = synchronized(lock) {
         QrfSettings(
-            focusMode = focusMode,
-            callMode = callMode,
-            appLockEnabled = appLockEnabled,
-            flagSecureEnabled = flagSecureEnabled,
-            retentionDays = retentionDays,
-            dismissOriginalsGlobal = dismissOriginalsGlobal,
-            allowAllSavedContacts = allowAllSavedContacts,
-            rejectInsteadOfSilenceDefault = rejectInsteadOfSilenceDefault,
-            repeatCallerConfig = repeatCallerConfig,
-            autoSmsConfig = autoSmsConfig,
-            sitrepTime = sitrepTime,
-            pinHash = pinHash,
-            edgePanelEnabled = edgePanelEnabled,
-            edgePanelOnRight = edgePanelOnRight,
-            edgePanelVerticalFraction = edgePanelVerticalFraction
+            focusMode = readEnum(KEY_FOCUS_MODE, FocusMode.ALL),
+            callMode = readEnum(KEY_CALL_MODE, CallMode.ALLOW_LIST_ONLY),
+            appLockEnabled = readBoolean(KEY_APP_LOCK_ENABLED, false),
+            flagSecureEnabled = readBoolean(KEY_FLAG_SECURE_ENABLED, true),
+            retentionDays = readInt(KEY_RETENTION_DAYS, DEFAULT_RETENTION_DAYS).coerceAtLeast(1),
+            dismissOriginalsGlobal = readBoolean(KEY_DISMISS_ORIGINALS_GLOBAL, false),
+            allowAllSavedContacts = readBoolean(KEY_ALLOW_ALL_SAVED_CONTACTS, false),
+            rejectInsteadOfSilenceDefault = readBoolean(KEY_REJECT_INSTEAD_OF_SILENCE, false),
+            repeatCallerConfig = RepeatCallerConfig(
+                enabled = readBoolean(KEY_REPEAT_CALLER_ENABLED, true),
+                thresholdCalls = readInt(KEY_REPEAT_CALLER_THRESHOLD, 5).coerceAtLeast(1),
+                windowMinutes = readInt(KEY_REPEAT_CALLER_WINDOW_MINUTES, 15).coerceAtLeast(1)
+            ),
+            autoSmsConfig = AutoSmsConfig(
+                enabled = readBoolean(KEY_AUTO_SMS_ENABLED, false),
+                template = readString(KEY_AUTO_SMS_TEMPLATE) ?: DEFAULT_AUTO_SMS_TEMPLATE,
+                cooldownMinutes = readInt(KEY_AUTO_SMS_COOLDOWN_MINUTES, 30).coerceAtLeast(0)
+            ),
+            sitrepTime = readString(KEY_SITREP_TIME) ?: DEFAULT_SITREP_TIME,
+            pinHash = readString(KEY_PIN_HASH),
+            edgePanelEnabled = readBoolean(KEY_EDGE_PANEL_ENABLED, false),
+            edgePanelOnRight = readBoolean(KEY_EDGE_PANEL_ON_RIGHT, true),
+            edgePanelVerticalFraction = readFloat(
+                KEY_EDGE_PANEL_VERTICAL_FRACTION,
+                DEFAULT_EDGE_PANEL_VERTICAL_FRACTION
+            ).coerceIn(0f, 1f)
         )
     }
 
-    private fun readString(key: String): String? = synchronized(lock) {
-        val encoded = prefs.getString(key, null) ?: return null
-        return runCatching { keyManager.decryptString(encoded) }
+    private fun readString(key: String): String? {
+        val encoded = store.getString(key) ?: return null
+        return runCatching { cipher.decryptString(encoded) }
             .getOrElse { cause ->
                 throw IllegalStateException("Failed to decrypt preference '$key'", cause)
             }
     }
 
-    private fun writeString(key: String, value: String?) = updateBatch { editor ->
-        if (value == null) {
-            editor.remove(key)
-        } else {
-            editor.putString(key, keyManager.encryptString(value))
-        }
-    }
-
     private fun readBoolean(key: String, default: Boolean): Boolean =
         readString(key)?.toBooleanStrictOrNull() ?: default
 
-    private fun writeBoolean(key: String, value: Boolean) =
-        writeString(key, value.toString())
-
     private fun readInt(key: String, default: Int): Int =
         readString(key)?.toIntOrNull() ?: default
-
-    private fun writeInt(key: String, value: Int) =
-        writeString(key, value.toString())
 
     private fun readFloat(key: String, default: Float): Float =
         readString(key)?.toFloatOrNull() ?: default
@@ -195,12 +251,16 @@ class QrfPreferences(
         return enumValues<T>().firstOrNull { it.name == name } ?: default
     }
 
-    private fun updateBatch(mutate: (android.content.SharedPreferences.Editor) -> Unit) {
+    private fun updateSettings(
+        plainUpdates: Map<String, String?>,
+        transform: (QrfSettings) -> QrfSettings
+    ) {
         synchronized(lock) {
-            val editor = prefs.edit()
-            mutate(editor)
-            check(editor.commit()) { "Failed to persist encrypted QRF preferences" }
-            _settings.value = readSnapshot()
+            val encryptedUpdates = plainUpdates.mapValues { (_, value) ->
+                value?.let(cipher::encryptString)
+            }
+            store.writeAll(encryptedUpdates)
+            _settings.value = transform(_settings.value)
         }
     }
 

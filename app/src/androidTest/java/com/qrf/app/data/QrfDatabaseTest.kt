@@ -11,16 +11,21 @@ import com.qrf.app.data.db.MessageEntity
 import com.qrf.app.data.db.QrfDatabase
 import com.qrf.app.data.db.SourceAccountEntity
 import com.qrf.app.data.db.TriageRuleEntity
+import com.qrf.app.data.prefs.QrfPreferences
 import com.qrf.app.data.security.KeystoreKeyManager
+import com.qrf.app.domain.model.AutoSmsConfig
 import com.qrf.app.domain.model.CallDecision
 import com.qrf.app.domain.model.CallListType
 import com.qrf.app.domain.model.CallMode
+import com.qrf.app.domain.model.FocusMode
 import com.qrf.app.domain.model.Lane
 import com.qrf.app.domain.model.MatchType
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -226,14 +231,14 @@ class QrfDatabaseTest {
     }
 
     @Test
-    fun encryptedDatabaseOpensWithKeystorePassphraseAndPersistsRow() = runTest {
+    fun encryptedDatabaseOpensWithKeystorePassphraseEncryptsFileAndSupportsFts4() = runTest {
         val dbName = "qrf_test_encrypted.db"
         context.deleteDatabase(dbName)
         val keyManager = KeystoreKeyManager(context)
         val passphrase = keyManager.getOrCreateDbPassphrase()
         val encryptedDb = QrfDatabase.openEncrypted(context, passphrase, dbName)
         try {
-            val id = encryptedDb.sourceAccountDao().insertIgnore(
+            val accountId = encryptedDb.sourceAccountDao().insertIgnore(
                 SourceAccountEntity(
                     packageName = "com.whatsapp.w4b",
                     profileId = 0,
@@ -241,11 +246,83 @@ class QrfDatabaseTest {
                     badge = "WA Biz"
                 )
             )
-            assertTrue(id > 0L)
-            assertEquals("WA Biz", encryptedDb.sourceAccountDao().getById(id)?.badge)
+            assertTrue(accountId > 0L)
+            assertEquals("WA Biz", encryptedDb.sourceAccountDao().getById(accountId)?.badge)
+
+            val convId = encryptedDb.conversationDao().upsertAndReturnId(
+                sourceAccountId = accountId,
+                threadKey = "ops",
+                title = "Ops",
+                lane = Lane.WORK,
+                lastMessageAt = 10_000L
+            )
+            encryptedDb.messageDao().insertIgnore(
+                MessageEntity(
+                    conversationId = convId,
+                    sender = "Ada",
+                    text = "Classified launch checklist",
+                    sentAt = 10_000L,
+                    capturedAt = 10_001L,
+                    fingerprint = "fp_encrypted_fts_1",
+                    messageLane = Lane.WORK
+                )
+            )
+            val hits = encryptedDb.messageDao().searchFts("\"classified\"")
+            assertEquals(1, hits.size)
+            assertEquals("Classified launch checklist", hits.single().text)
+
+            val dbFile = context.getDatabasePath(dbName)
+            assertTrue(dbFile.exists())
+            val header = dbFile.inputStream().use { input ->
+                ByteArray(16).also { buf ->
+                    assertEquals(16, input.read(buf))
+                }
+            }
+            val sqlitePlainHeader = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
+            assertFalse(
+                "SQLCipher database header must not be plaintext SQLite",
+                header.contentEquals(sqlitePlainHeader)
+            )
         } finally {
             encryptedDb.close()
             context.deleteDatabase(dbName)
         }
+    }
+
+    @Test
+    fun keystoreManagerRoundTripsEmptyStringAndRejectsTruncatedPayload() {
+        val keyManager = KeystoreKeyManager(context)
+        val encryptedEmpty = keyManager.encryptString("")
+        assertEquals("", keyManager.decryptString(encryptedEmpty))
+
+        val encryptedText = keyManager.encryptString("qrf-secret")
+        assertEquals("qrf-secret", keyManager.decryptString(encryptedText))
+
+        assertThrows(IllegalArgumentException::class.java) {
+            keyManager.decrypt(ByteArray(0))
+        }
+        val truncated = ByteArray(1 + 12 + 15).apply { this[0] = 12 }
+        assertThrows(IllegalArgumentException::class.java) {
+            keyManager.decrypt(truncated)
+        }
+    }
+
+    @Test
+    fun preferencesRoundTripIncludingEmptyAutoSmsTemplateAndStateFlow() {
+        context.getSharedPreferences(QrfPreferences.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .commit()
+        val keyManager = KeystoreKeyManager(context)
+        val prefs = QrfPreferences(context, keyManager)
+        prefs.focusMode = FocusMode.WORK_ONLY
+        prefs.autoSmsConfig = AutoSmsConfig(enabled = true, template = "", cooldownMinutes = 20)
+        assertEquals(FocusMode.WORK_ONLY, prefs.settings.value.focusMode)
+        assertEquals("", prefs.settings.value.autoSmsConfig.template)
+
+        val reloaded = QrfPreferences(context, keyManager)
+        assertEquals(FocusMode.WORK_ONLY, reloaded.focusMode)
+        assertEquals(AutoSmsConfig(enabled = true, template = "", cooldownMinutes = 20), reloaded.autoSmsConfig)
+        assertThrows(IllegalArgumentException::class.java) { reloaded.sitrepTime = "99:99" }
     }
 }
