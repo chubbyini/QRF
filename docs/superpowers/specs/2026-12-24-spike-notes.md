@@ -58,3 +58,26 @@ Enable **Developer options → USB debugging** on the phone, connect via USB, an
 ## Captured Observations
 
 _Pending physical device connection._
+
+---
+
+## QRF v1.1.0 Release Build & Verification (2026-12-24)
+
+- **Version:** `versionCode = 2`, `versionName = "1.1.0"` (`app/build.gradle.kts`)
+- **Gradle Verification:** `.\gradlew.bat --no-daemon testDebugUnitTest compileDebugAndroidTestKotlin assembleRelease` exited `0`
+  - Unit tests: 164 tests across 23 suites (0 failures, 0 errors, 0 skipped)
+- **Signed Release APK:** `app\build\outputs\apk\release\app-release.apk`
+  - **Size:** `13912615` bytes
+  - **SHA-256:** `0C54F433A19340CA760C702CC0881E6A43F60A6C04B570CD83CEE94F2DE0B5D1`
+  - **`apksigner verify --verbose`:** `Verifies` (APK Signature Scheme v2: `true`, Number of signers: `1`)
+- **APK Native Libraries (`lib/`):**
+  - `lib/arm64-v8a/libandroidx.graphics.path.so`
+  - `lib/arm64-v8a/libsqlcipher.so`
+  - `lib/armeabi-v7a/libandroidx.graphics.path.so`
+  - `lib/armeabi-v7a/libsqlcipher.so`
+  - Zero `x86` / `x86_64` `.so` entries.
+- **Merged Release Manifest (`processReleaseManifest/AndroidManifest.xml`):**
+  - `android.permission.INTERNET`: absent (`False`)
+  - `android.permission.READ_PHONE_STATE`: absent (`False`)
+- **Live Galaxy J8 (`346a9711`) Upgrade Verification:**
+  - `adb devices -l` returned no connected devices (`List of devices attached` empty). In-place `adb -s 346a9711 install -r` upgrade and live launch verification pending physical USB connection.
