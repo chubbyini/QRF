@@ -256,6 +256,74 @@ fun ThreadScreen(
                         )
                     }
                 }
+                item {
+                    FilterChip(
+                        selected = false,
+                        onClick = {
+                            mutationScope.launch {
+                                val ok = repository.createQuickThreadRule(
+                                    conversationId = conv.id,
+                                    lane = Lane.URGENT,
+                                    isVip = true
+                                )
+                                statusNotice = if (ok) {
+                                    "${conv.title} marked VIP"
+                                } else {
+                                    "Unable to mark VIP"
+                                }
+                            }
+                        },
+                        label = {
+                            Text(
+                                text = "Make VIP",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = QrfColors.DangerSurface,
+                            labelColor = QrfColors.AccentDanger
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = false,
+                            borderColor = QrfColors.AccentDanger.copy(alpha = 0.45f)
+                        )
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = false,
+                        onClick = {
+                            mutationScope.launch {
+                                val ok = repository.setSourceAccountCapture(
+                                    sourceAccountId = conv.sourceAccountId,
+                                    enabled = false,
+                                    wipeHistory = false
+                                )
+                                statusNotice = if (ok) {
+                                    "Muted ${summary?.sourceLabel ?: "app"} (history kept)"
+                                } else {
+                                    "Unable to mute app"
+                                }
+                            }
+                        },
+                        label = {
+                            Text(
+                                text = "Mute this app",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = QrfColors.SurfaceElevated,
+                            labelColor = QrfColors.TextSecondary
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = false,
+                            borderColor = QrfColors.Border
+                        )
+                    )
+                }
             }
             Spacer(modifier = Modifier.height(6.dp))
         }

@@ -43,6 +43,7 @@ data class IngestOutcome(
 internal interface MessagePersistence {
     suspend fun <T> inTransaction(block: suspend () -> T): T
     suspend fun getSourceAccount(packageName: String, profileId: Int): SourceAccountEntity?
+    suspend fun getSourceAccountById(id: Long): SourceAccountEntity?
     suspend fun upsertSourceAccountAndGet(
         packageName: String,
         profileId: Int,
@@ -119,6 +120,9 @@ private class RoomMessagePersistence(
 
     override suspend fun getSourceAccount(packageName: String, profileId: Int): SourceAccountEntity? =
         sourceAccountDao.getByPackageAndProfile(packageName, profileId)
+
+    override suspend fun getSourceAccountById(id: Long): SourceAccountEntity? =
+        sourceAccountDao.getById(id)
 
     override suspend fun upsertSourceAccountAndGet(
         packageName: String,
@@ -648,6 +652,16 @@ class MessageRepository internal constructor(
     }
 
     suspend fun setSourceAccountCapture(
+        sourceAccountId: Long,
+        enabled: Boolean,
+        wipeHistory: Boolean = false
+    ): Boolean {
+        val account = persistence.getSourceAccountById(sourceAccountId) ?: return false
+        setSourceAccountCapture(account, enabled, wipeHistory)
+        return true
+    }
+
+    suspend fun setSourceAccountCapture(
         account: SourceAccountEntity,
         enabled: Boolean,
         wipeHistory: Boolean = false
@@ -662,6 +676,48 @@ class MessageRepository internal constructor(
         if (!enabled) {
             onDataChanged()
         }
+    }
+
+    suspend fun createQuickThreadRule(
+        conversationId: Long,
+        lane: Lane,
+        isVip: Boolean
+    ): Boolean {
+        val updated = persistence.inTransaction {
+            val conversation = persistence.getConversationById(conversationId) ?: return@inTransaction false
+            val pattern = conversation.title.trim()
+            if (pattern.isNotEmpty()) {
+                val existing = persistence.getEnabledTriageRules().any { rule ->
+                    rule.enabled &&
+                        rule.matchType == com.qrf.app.domain.model.MatchType.SENDER_OR_TITLE &&
+                        rule.pattern == pattern &&
+                        rule.lane == lane &&
+                        rule.isVip == isVip
+                }
+                if (!existing) {
+                    persistence.insertTriageRule(
+                        TriageRuleEntity(
+                            lane = lane,
+                            matchType = com.qrf.app.domain.model.MatchType.SENDER_OR_TITLE,
+                            pattern = pattern,
+                            isVip = isVip,
+                            enabled = true,
+                            priority = if (isVip) 20 else 10
+                        )
+                    )
+                }
+            }
+            persistence.updateConversationLane(
+                id = conversationId,
+                lane = lane,
+                laneOverridden = true
+            )
+            true
+        }
+        if (updated) {
+            onDataChanged()
+        }
+        return updated
     }
 
     fun observeTriageRules(): Flow<List<TriageRuleEntity>> =

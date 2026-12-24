@@ -3,6 +3,7 @@ package com.qrf.app.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -19,6 +20,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -86,6 +89,7 @@ fun InboxScreen(
     val settings by preferences.settings.collectAsState()
     var selectedFilter by rememberSaveable { mutableStateOf(InboxFilter.ALL) }
     var snoozeTarget by remember { mutableStateOf<ConversationSummary?>(null) }
+    var statusNotice by remember { mutableStateOf<String?>(null) }
 
     val nowMs = System.currentTimeMillis()
     val filtered = remember(conversations, selectedFilter) {
@@ -170,6 +174,38 @@ fun InboxScreen(
 
         Spacer(modifier = Modifier.height(12.dp))
 
+        statusNotice?.let { notice ->
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp),
+                shape = RoundedCornerShape(10.dp),
+                color = QrfColors.AccentHealthyMuted,
+                border = BorderStroke(1.dp, QrfColors.AccentHealthy.copy(alpha = 0.4f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = notice,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = QrfColors.AccentHealthy,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        imageVector = QrfIcons.Close,
+                        contentDescription = "Dismiss",
+                        tint = QrfColors.AccentHealthy,
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clickable { statusNotice = null }
+                    )
+                }
+            }
+        }
+
         if (latestSitrep != null) {
             DailySitrepCard(
                 summary = latestSitrep,
@@ -213,7 +249,50 @@ fun InboxScreen(
                                 )
                             }
                         },
-                        onSnoozeClick = { snoozeTarget = summary }
+                        onSnoozeClick = { snoozeTarget = summary },
+                        onAlwaysLane = { lane ->
+                            mutationScope.launch {
+                                val ok = repository.createQuickThreadRule(
+                                    conversationId = summary.conversation.id,
+                                    lane = lane,
+                                    isVip = false
+                                )
+                                val laneName = lane.name.lowercase().replaceFirstChar(Char::uppercaseChar)
+                                statusNotice = if (ok) {
+                                    "Always $laneName for ${summary.conversation.title}"
+                                } else {
+                                    "Unable to update rule"
+                                }
+                            }
+                        },
+                        onMakeVip = {
+                            mutationScope.launch {
+                                val ok = repository.createQuickThreadRule(
+                                    conversationId = summary.conversation.id,
+                                    lane = Lane.URGENT,
+                                    isVip = true
+                                )
+                                statusNotice = if (ok) {
+                                    "${summary.conversation.title} marked VIP"
+                                } else {
+                                    "Unable to mark VIP"
+                                }
+                            }
+                        },
+                        onMuteApp = {
+                            mutationScope.launch {
+                                val ok = repository.setSourceAccountCapture(
+                                    sourceAccountId = summary.conversation.sourceAccountId,
+                                    enabled = false,
+                                    wipeHistory = false
+                                )
+                                statusNotice = if (ok) {
+                                    "Muted ${summary.sourceLabel} (history kept)"
+                                } else {
+                                    "Unable to mute app"
+                                }
+                            }
+                        }
                     )
                 }
             }
@@ -352,8 +431,12 @@ private fun ConversationCard(
     nowMs: Long,
     onClick: () -> Unit,
     onTogglePin: () -> Unit,
-    onSnoozeClick: () -> Unit
+    onSnoozeClick: () -> Unit,
+    onAlwaysLane: (Lane) -> Unit,
+    onMakeVip: () -> Unit,
+    onMuteApp: () -> Unit
 ) {
+    var quickMenuExpanded by remember { mutableStateOf(false) }
     val conv = summary.conversation
     val isSnoozed = conv.snoozedUntil != null && conv.snoozedUntil > nowMs
     val showUrgentOverlay = !conv.laneOverridden && summary.hasUrgentMessage && conv.lane != Lane.URGENT
@@ -495,6 +578,59 @@ private fun ConversationCard(
                         tint = if (conv.pinned) QrfColors.AccentPrimary else QrfColors.TextSecondary,
                         modifier = Modifier.size(18.dp)
                     )
+                }
+                Box {
+                    IconButton(
+                        onClick = { quickMenuExpanded = true },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            imageVector = QrfIcons.MoreVert,
+                            contentDescription = "Quick actions",
+                            tint = QrfColors.TextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = quickMenuExpanded,
+                        onDismissRequest = { quickMenuExpanded = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Always Urgent") },
+                            onClick = {
+                                quickMenuExpanded = false
+                                onAlwaysLane(Lane.URGENT)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Always Work") },
+                            onClick = {
+                                quickMenuExpanded = false
+                                onAlwaysLane(Lane.WORK)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Always Noise") },
+                            onClick = {
+                                quickMenuExpanded = false
+                                onAlwaysLane(Lane.NOISE)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Make VIP") },
+                            onClick = {
+                                quickMenuExpanded = false
+                                onMakeVip()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Mute this app") },
+                            onClick = {
+                                quickMenuExpanded = false
+                                onMuteApp()
+                            }
+                        )
+                    }
                 }
             }
         }

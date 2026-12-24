@@ -327,6 +327,9 @@ class RulesViewModelTest {
         override suspend fun getSourceAccount(packageName: String, profileId: Int): SourceAccountEntity? =
             accountsFlow.value.firstOrNull { it.packageName == packageName && it.profileId == profileId }
 
+        override suspend fun getSourceAccountById(id: Long): SourceAccountEntity? =
+            accountsFlow.value.firstOrNull { it.id == id }
+
         override suspend fun upsertSourceAccountAndGet(
             packageName: String,
             profileId: Int,

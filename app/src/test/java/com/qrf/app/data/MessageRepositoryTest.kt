@@ -456,6 +456,150 @@ class MessageRepositoryTest {
         assertEquals(4, changes)
     }
 
+    @Test
+    fun `createQuickThreadRule creates SENDER_OR_TITLE rule, overrides lane atomically, and skips duplicates`() = runTest {
+        var changes = 0
+        val notifyingRepo = MessageRepository(
+            persistence = persistence,
+            preferences = preferences,
+            clockMs = { currentTimeMs },
+            onDataChanged = { changes++ }
+        )
+        val account = SourceAccountEntity(1L, "com.whatsapp", 0, "WhatsApp", "WA")
+        persistence.sourceAccounts += account
+        persistence.conversations += ConversationEntity(
+            id = 7L,
+            sourceAccountId = 1L,
+            threadKey = "ada",
+            title = "Ada Lovelace",
+            lane = Lane.DEFAULT,
+            laneOverridden = false,
+            lastMessageAt = 1_000L
+        )
+
+        val txBefore = persistence.transactionCount
+        val created = notifyingRepo.createQuickThreadRule(
+            conversationId = 7L,
+            lane = Lane.WORK,
+            isVip = false
+        )
+
+        assertTrue(created)
+        assertEquals(txBefore + 1, persistence.transactionCount)
+        assertEquals(1, changes)
+        val conv = persistence.conversations.single { it.id == 7L }
+        assertEquals(Lane.WORK, conv.lane)
+        assertTrue(conv.laneOverridden)
+        assertEquals(1, persistence.rules.size)
+        val rule = persistence.rules.single()
+        assertEquals(MatchType.SENDER_OR_TITLE, rule.matchType)
+        assertEquals("Ada Lovelace", rule.pattern)
+        assertEquals(Lane.WORK, rule.lane)
+        assertFalse(rule.isVip)
+        assertTrue(rule.enabled)
+
+        // Calling again with same lane/isVip skips duplicate rule creation.
+        val duplicateCall = notifyingRepo.createQuickThreadRule(
+            conversationId = 7L,
+            lane = Lane.WORK,
+            isVip = false
+        )
+        assertTrue(duplicateCall)
+        assertEquals(1, persistence.rules.size)
+
+        // Calling with Make VIP (URGENT, isVip = true) creates a distinct VIP rule and fires VIP alert on ingest.
+        val vipCreated = notifyingRepo.createQuickThreadRule(
+            conversationId = 7L,
+            lane = Lane.URGENT,
+            isVip = true
+        )
+        assertTrue(vipCreated)
+        assertEquals(2, persistence.rules.size)
+        val vipRule = persistence.rules.last()
+        assertEquals(Lane.URGENT, vipRule.lane)
+        assertTrue(vipRule.isVip)
+        assertEquals("Ada Lovelace", vipRule.pattern)
+        assertEquals(Lane.URGENT, persistence.conversations.single { it.id == 7L }.lane)
+        assertTrue(persistence.conversations.single { it.id == 7L }.laneOverridden)
+
+        preferences.focusMode = FocusMode.SILENT
+        val vipIngest = notifyingRepo.ingestNotification(
+            NotificationInput(
+                packageName = "com.whatsapp",
+                profileId = 0,
+                postTime = 2_000L,
+                isGroupSummary = false,
+                title = "Ada Lovelace",
+                text = "Call me back",
+                conversationTitle = null,
+                messages = emptyList(),
+                extras = mapOf("threadKey" to "ada")
+            )
+        )
+        assertTrue(vipIngest.postQrfVipAlert)
+
+        // Missing conversation returns false without creating rules.
+        assertFalse(notifyingRepo.createQuickThreadRule(999L, Lane.NOISE, isVip = false))
+        assertEquals(2, persistence.rules.size)
+    }
+
+    @Test
+    fun `mute this app via setSourceAccountCapture by id disables capture while preserving history`() = runTest {
+        var changes = 0
+        val notifyingRepo = MessageRepository(
+            persistence = persistence,
+            preferences = preferences,
+            clockMs = { currentTimeMs },
+            onDataChanged = { changes++ }
+        )
+        val initial = notifyingRepo.ingestNotification(
+            NotificationInput(
+                packageName = "com.Slack",
+                profileId = 0,
+                postTime = 1_700_000_000_000L,
+                isGroupSummary = false,
+                title = "Ops",
+                text = "Keep this message in history",
+                conversationTitle = "Ops",
+                messages = emptyList(),
+                extras = mapOf("threadKey" to "ops")
+            )
+        )
+        assertEquals(1, initial.insertedCount)
+        val accountId = initial.sourceAccountId!!
+
+        val muted = notifyingRepo.setSourceAccountCapture(
+            sourceAccountId = accountId,
+            enabled = false,
+            wipeHistory = false
+        )
+
+        assertTrue(muted)
+        assertEquals(1, changes)
+        assertFalse(persistence.sourceAccounts.single { it.id == accountId }.captureEnabled)
+        assertEquals(1, persistence.conversations.size)
+        assertEquals(1, persistence.messages.size)
+
+        val afterMute = notifyingRepo.ingestNotification(
+            NotificationInput(
+                packageName = "com.Slack",
+                profileId = 0,
+                postTime = 1_700_000_005_000L,
+                isGroupSummary = false,
+                title = "Ops",
+                text = "Should be ignored",
+                conversationTitle = "Ops",
+                messages = emptyList(),
+                extras = mapOf("threadKey" to "ops")
+            )
+        )
+        assertTrue(afterMute.skipped)
+        assertEquals(0, afterMute.insertedCount)
+        assertEquals(1, persistence.messages.size)
+
+        assertFalse(notifyingRepo.setSourceAccountCapture(sourceAccountId = 999L, enabled = false, wipeHistory = false))
+    }
+
     private class InMemoryKeyValueStore : KeyValueStore {
         private val data = mutableMapOf<String, String>()
         override fun getString(key: String): String? = data[key]
@@ -497,6 +641,9 @@ class MessageRepositoryTest {
 
         override suspend fun getSourceAccount(packageName: String, profileId: Int): SourceAccountEntity? =
             sourceAccounts.firstOrNull { it.packageName == packageName && it.profileId == profileId }
+
+        override suspend fun getSourceAccountById(id: Long): SourceAccountEntity? =
+            sourceAccounts.firstOrNull { it.id == id }
 
         override suspend fun upsertSourceAccountAndGet(
             packageName: String,
