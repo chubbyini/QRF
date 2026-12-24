@@ -198,6 +198,45 @@ class QrfPreferences internal constructor(
             }
         }
 
+    fun replaceSettings(next: QrfSettings) {
+        require(next.retentionDays >= 1) { "retentionDays must be at least 1" }
+        require(next.repeatCallerConfig.thresholdCalls >= 1) { "thresholdCalls must be at least 1" }
+        require(next.repeatCallerConfig.windowMinutes >= 1) { "windowMinutes must be at least 1" }
+        require(next.autoSmsConfig.cooldownMinutes >= 0) { "cooldownMinutes must be non-negative" }
+        require(isValidSitrepTime(next.sitrepTime)) {
+            "sitrepTime must use 24-hour HH:mm format, got: ${next.sitrepTime}"
+        }
+        val clampedFraction = if (next.edgePanelVerticalFraction.isFinite()) {
+            next.edgePanelVerticalFraction.coerceIn(0f, 1f)
+        } else {
+            DEFAULT_EDGE_PANEL_VERTICAL_FRACTION
+        }
+        val normalized = next.copy(edgePanelVerticalFraction = clampedFraction)
+        updateSettings(
+            mapOf(
+                KEY_FOCUS_MODE to normalized.focusMode.name,
+                KEY_CALL_MODE to normalized.callMode.name,
+                KEY_APP_LOCK_ENABLED to normalized.appLockEnabled.toString(),
+                KEY_FLAG_SECURE_ENABLED to normalized.flagSecureEnabled.toString(),
+                KEY_RETENTION_DAYS to normalized.retentionDays.toString(),
+                KEY_DISMISS_ORIGINALS_GLOBAL to normalized.dismissOriginalsGlobal.toString(),
+                KEY_ALLOW_ALL_SAVED_CONTACTS to normalized.allowAllSavedContacts.toString(),
+                KEY_REJECT_INSTEAD_OF_SILENCE to normalized.rejectInsteadOfSilenceDefault.toString(),
+                KEY_REPEAT_CALLER_ENABLED to normalized.repeatCallerConfig.enabled.toString(),
+                KEY_REPEAT_CALLER_THRESHOLD to normalized.repeatCallerConfig.thresholdCalls.toString(),
+                KEY_REPEAT_CALLER_WINDOW_MINUTES to normalized.repeatCallerConfig.windowMinutes.toString(),
+                KEY_AUTO_SMS_ENABLED to normalized.autoSmsConfig.enabled.toString(),
+                KEY_AUTO_SMS_TEMPLATE to normalized.autoSmsConfig.template,
+                KEY_AUTO_SMS_COOLDOWN_MINUTES to normalized.autoSmsConfig.cooldownMinutes.toString(),
+                KEY_SITREP_TIME to normalized.sitrepTime,
+                KEY_PIN_HASH to normalized.pinHash,
+                KEY_EDGE_PANEL_ENABLED to normalized.edgePanelEnabled.toString(),
+                KEY_EDGE_PANEL_ON_RIGHT to normalized.edgePanelOnRight.toString(),
+                KEY_EDGE_PANEL_VERTICAL_FRACTION to normalized.edgePanelVerticalFraction.toString()
+            )
+        ) { normalized }
+    }
+
     private fun loadSnapshot(): QrfSettings = synchronized(lock) {
         QrfSettings(
             focusMode = readEnum(KEY_FOCUS_MODE, FocusMode.ALL),
@@ -272,6 +311,8 @@ class QrfPreferences internal constructor(
         const val DEFAULT_EDGE_PANEL_VERTICAL_FRACTION = 0.35f
 
         private val SITREP_TIME_REGEX = Regex("^([01]\\d|2[0-3]):[0-5]\\d$")
+
+        fun isValidSitrepTime(value: String): Boolean = SITREP_TIME_REGEX.matches(value)
 
         private const val KEY_FOCUS_MODE = "focus_mode"
         private const val KEY_CALL_MODE = "call_mode"

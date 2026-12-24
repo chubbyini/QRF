@@ -59,6 +59,11 @@ interface SourceAccountDao {
     }
 }
 
+data class LaneUnreadCount(
+    val lane: Lane,
+    val unread: Int
+)
+
 data class ConversationSummary(
     @Embedded val conversation: ConversationEntity,
     val sourceLabel: String,
@@ -141,6 +146,9 @@ interface ConversationDao {
 
     @Query("DELETE FROM conversation WHERE sourceAccountId = :sourceAccountId")
     suspend fun deleteBySourceAccount(sourceAccountId: Long): Int
+
+    @Query("SELECT lane, COALESCE(SUM(unreadCount), 0) AS unread FROM conversation GROUP BY lane")
+    suspend fun getUnreadCountsByLane(): List<LaneUnreadCount>
 
     @Query("DELETE FROM conversation")
     suspend fun deleteAll(): Int
@@ -306,6 +314,9 @@ interface MessageDao {
         deletedOnly: Boolean
     ): Flow<List<MessageWithThread>>
 
+    @Query("SELECT COUNT(*) FROM message WHERE deletedAt IS NOT NULL AND deletedAt >= :sinceMs")
+    suspend fun countDeletedSince(sinceMs: Long): Int
+
     @Query("DELETE FROM message WHERE sentAt < :cutoffMs")
     suspend fun deleteOlderThan(cutoffMs: Long): Int
 
@@ -389,6 +400,9 @@ interface CallDao {
 
     @Query("SELECT * FROM call_log ORDER BY calledAt DESC, id DESC")
     fun observeCallLog(): Flow<List<CallLogEntity>>
+
+    @Query("SELECT COUNT(*) FROM call_log WHERE calledAt >= :sinceMs")
+    suspend fun countScreenedSince(sinceMs: Long): Int
 
     @Query("DELETE FROM call_log WHERE calledAt < :cutoffMs")
     suspend fun deleteLogsOlderThan(cutoffMs: Long): Int

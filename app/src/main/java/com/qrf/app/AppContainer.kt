@@ -14,38 +14,50 @@ import com.qrf.app.data.db.TriageRuleDao
 import com.qrf.app.data.prefs.QrfPreferences
 import com.qrf.app.data.repo.CallRepository
 import com.qrf.app.data.repo.MessageRepository
+import com.qrf.app.data.security.BackupManager
 import com.qrf.app.data.security.KeystoreKeyManager
+import com.qrf.app.data.worker.SitrepStore
+import com.qrf.app.data.worker.SitrepWorker
+import com.qrf.app.ui.edge.LazyEdgePanelService
 import com.qrf.app.ui.widget.SojournerWidgetProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Lightweight manual dependency container owned by [QrfApplication].
- * Avoids Hilt/Dagger overhead while keeping persistence lazily initialized.
+ * Avoids Hilt/Dagger overhead while keeping persistence lazily initialized and
+ * atomically swappable during encrypted backup restore.
  */
 class AppContainer(context: Context) {
     val appContext: Context = context.applicationContext
 
     val keyManager: KeystoreKeyManager = KeystoreKeyManager(appContext)
     val preferences: QrfPreferences = QrfPreferences(appContext, keyManager)
+    val sitrepStore: SitrepStore = SitrepStore(appContext, keyManager)
 
-    val database: QrfDatabase by lazy {
-        QrfDatabase.openEncrypted(appContext, keyManager.getOrCreateDbPassphrase())
-    }
+    private val dbGraphLock = Any()
+    @Volatile
+    private var dbGraph: DbGraph? = null
+    private val _databaseVersion = MutableStateFlow(0)
+    val databaseVersion: StateFlow<Int> = _databaseVersion.asStateFlow()
 
-    val sourceAccountDao: SourceAccountDao by lazy { database.sourceAccountDao() }
-    val conversationDao: ConversationDao by lazy { database.conversationDao() }
-    val messageDao: MessageDao by lazy { database.messageDao() }
-    val triageRuleDao: TriageRuleDao by lazy { database.triageRuleDao() }
-    val callDao: CallDao by lazy { database.callDao() }
-
-    val backgroundScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    val replyCache: InMemoryReplyCache = InMemoryReplyCache()
-    val alertNotifier: QrfAlertNotifier = QrfAlertNotifier(appContext, preferences)
-    val notificationHealthMonitor: NotificationHealthMonitor = NotificationHealthMonitor(appContext)
-    val messageRepository: MessageRepository by lazy {
-        MessageRepository(
+    private class DbGraph(
+        appContext: Context,
+        keyManager: KeystoreKeyManager,
+        preferences: QrfPreferences
+    ) {
+        val database: QrfDatabase =
+            QrfDatabase.openEncrypted(appContext, keyManager.getOrCreateDbPassphrase())
+        val sourceAccountDao: SourceAccountDao = database.sourceAccountDao()
+        val conversationDao: ConversationDao = database.conversationDao()
+        val messageDao: MessageDao = database.messageDao()
+        val triageRuleDao: TriageRuleDao = database.triageRuleDao()
+        val callDao: CallDao = database.callDao()
+        val messageRepository: MessageRepository = MessageRepository(
             database = database,
             preferences = preferences,
             onDataChanged = {
@@ -54,11 +66,62 @@ class AppContainer(context: Context) {
                 }
             }
         )
+        val callRepository: CallRepository = CallRepository(
+            callDao = callDao,
+            preferences = preferences,
+            appContext = appContext
+        )
     }
+
+    private fun currentDbGraph(): DbGraph {
+        val existing = dbGraph
+        if (existing != null) return existing
+        return synchronized(dbGraphLock) {
+            dbGraph ?: DbGraph(appContext, keyManager, preferences).also { dbGraph = it }
+        }
+    }
+
+    val database: QrfDatabase get() = currentDbGraph().database
+    val sourceAccountDao: SourceAccountDao get() = currentDbGraph().sourceAccountDao
+    val conversationDao: ConversationDao get() = currentDbGraph().conversationDao
+    val messageDao: MessageDao get() = currentDbGraph().messageDao
+    val triageRuleDao: TriageRuleDao get() = currentDbGraph().triageRuleDao
+    val callDao: CallDao get() = currentDbGraph().callDao
+
+    val backgroundScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val replyCache: InMemoryReplyCache = InMemoryReplyCache()
+    val alertNotifier: QrfAlertNotifier = QrfAlertNotifier(appContext, preferences)
+    val notificationHealthMonitor: NotificationHealthMonitor = NotificationHealthMonitor(appContext)
+    val messageRepository: MessageRepository get() = currentDbGraph().messageRepository
     val smsReplyGateway: SmsReplyGateway by lazy {
         SmsReplyGateway(context = appContext, scope = backgroundScope)
     }
-    val callRepository: CallRepository by lazy {
-        CallRepository(callDao = callDao, preferences = preferences, appContext = appContext)
-    }
+    val callRepository: CallRepository get() = currentDbGraph().callRepository
+
+    val backupManager: BackupManager = BackupManager(
+        context = appContext,
+        keyManager = keyManager,
+        preferences = preferences,
+        databaseProvider = { database },
+        withDatabaseClosed = { block ->
+            val committed = synchronized(dbGraphLock) {
+                val old = dbGraph
+                dbGraph = null
+                replyCache.clear()
+                runCatching { old?.database?.close() }
+                block()
+            }
+            _databaseVersion.value += 1
+            if (committed) {
+                sitrepStore.clear()
+                SitrepWorker.scheduleDaily(appContext, preferences.sitrepTime, replaceExisting = true)
+                LazyEdgePanelService.syncServiceState(
+                    appContext,
+                    enabled = preferences.settings.value.edgePanelEnabled
+                )
+                SojournerWidgetProvider.refreshAll(appContext)
+            }
+            committed
+        }
+    )
 }

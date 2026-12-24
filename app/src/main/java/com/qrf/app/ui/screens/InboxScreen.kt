@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import com.qrf.app.data.db.ConversationSummary
 import com.qrf.app.data.prefs.QrfPreferences
 import com.qrf.app.data.repo.MessageRepository
+import com.qrf.app.data.worker.SitrepSummary
 import com.qrf.app.data.worker.SnoozeWorker
 import com.qrf.app.domain.model.FocusMode
 import com.qrf.app.domain.model.Lane
@@ -53,6 +54,7 @@ import com.qrf.app.ui.components.QrfIcons
 import com.qrf.app.ui.components.SourceAccountBadge
 import com.qrf.app.ui.components.StatusPill
 import com.qrf.app.ui.components.displayLabel
+import com.qrf.app.ui.components.formatFullTimestamp
 import com.qrf.app.ui.components.formatTimestamp
 import com.qrf.app.ui.components.nextMode
 import com.qrf.app.ui.theme.QrfColors
@@ -73,7 +75,9 @@ fun InboxScreen(
     preferences: QrfPreferences,
     mutationScope: CoroutineScope,
     onOpenThread: (Long) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    latestSitrep: SitrepSummary? = null,
+    onDismissSitrep: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext }
@@ -165,6 +169,14 @@ fun InboxScreen(
 
         Spacer(modifier = Modifier.height(12.dp))
 
+        if (latestSitrep != null) {
+            DailySitrepCard(
+                summary = latestSitrep,
+                onDismiss = onDismissSitrep
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+
         if (filtered.isEmpty()) {
             EmptyStateCard(
                 title = if (conversations.isEmpty()) {
@@ -222,6 +234,88 @@ fun InboxScreen(
                     }
                 }
             }
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DailySitrepCard(
+    summary: SitrepSummary,
+    onDismiss: () -> Unit
+) {
+    QrfCard(
+        borderColor = QrfColors.AccentPrimary.copy(alpha = 0.45f)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Daily SITREP",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = QrfColors.TextPrimary
+                )
+                Text(
+                    text = formatFullTimestamp(summary.generatedAtMs),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = QrfColors.TextSecondary
+                )
+            }
+            TextButton(
+                onClick = onDismiss,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = "Dismiss",
+                    color = QrfColors.TextSecondary,
+                    style = MaterialTheme.typography.labelMedium
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (summary.unreadUrgent > 0) {
+                StatusPill(
+                    text = "${summary.unreadUrgent} Urgent",
+                    textColor = QrfColors.AccentDanger,
+                    backgroundColor = QrfColors.DangerSurface
+                )
+            }
+            if (summary.unreadWork > 0) {
+                StatusPill(
+                    text = "${summary.unreadWork} Work",
+                    textColor = QrfColors.AccentPrimary,
+                    backgroundColor = QrfColors.AccentPrimaryMuted
+                )
+            }
+            if (summary.unreadNoise > 0) {
+                StatusPill(
+                    text = "${summary.unreadNoise} Noise",
+                    textColor = QrfColors.TextSecondary,
+                    backgroundColor = QrfColors.SurfaceElevated
+                )
+            }
+            if (summary.unreadDefault > 0 || summary.totalUnread == 0) {
+                StatusPill(
+                    text = if (summary.totalUnread == 0) "0 unread" else "${summary.unreadDefault} General",
+                    textColor = QrfColors.TextSecondary,
+                    backgroundColor = QrfColors.SurfaceElevated
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        val deletedLabel = if (summary.deletedLast24h == 1) "1 Deleted Message" else "${summary.deletedLast24h} Deleted Messages"
+        val callsLabel = if (summary.screenedCallsLast24h == 1) "1 Screened Call" else "${summary.screenedCallsLast24h} Screened Calls"
+        Text(
+            text = "Last 24h: $deletedLabel · $callsLabel",
+            style = MaterialTheme.typography.bodyMedium,
+            color = QrfColors.TextSecondary
         )
     }
 }

@@ -1,6 +1,7 @@
 package com.qrf.app.ui.screens
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -9,6 +10,10 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import java.io.ByteArrayOutputStream
+import java.time.LocalDate
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -59,11 +64,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.qrf.app.capture.NotificationHealthMonitor
 import com.qrf.app.data.db.SourceAccountEntity
 import com.qrf.app.data.db.TriageRuleEntity
+import com.qrf.app.data.prefs.QrfPreferences
+import com.qrf.app.data.security.BackupManager
 import com.qrf.app.domain.model.FocusMode
 import com.qrf.app.domain.model.Lane
 import com.qrf.app.domain.model.MatchType
@@ -84,20 +92,45 @@ private enum class RulesDialog {
     WORK_RULES,
     NOISE_RULES,
     RETENTION,
+    SITREP_TIME,
+    BACKUP_EXPORT,
+    BACKUP_RESTORE_CONFIRM,
     PIN_SETUP,
     ERASE_CONFIRM
 }
 
+private const val MAX_RESTORE_FILE_BYTES = 128 * 1024 * 1024
+
 @Composable
 fun RulesScreen(
     viewModel: RulesViewModel,
+    backupManager: BackupManager? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val state by viewModel.uiState.collectAsState()
     var activeDialog by remember { mutableStateOf<RulesDialog?>(null) }
+    var pendingExportUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingRestoreUri by remember { mutableStateOf<Uri?>(null) }
     val isAndroid13Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
     var deviceAuthAvailable by remember(context) { mutableStateOf(canAuthenticateWithDevice(context)) }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        if (uri != null) {
+            pendingExportUri = uri
+            activeDialog = RulesDialog.BACKUP_EXPORT
+        }
+    }
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            pendingRestoreUri = uri
+            activeDialog = RulesDialog.BACKUP_RESTORE_CONFIRM
+        }
+    }
 
     val roleLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -207,6 +240,34 @@ fun RulesScreen(
                 valueText = "${state.retentionDays} days",
                 subtitle = "Messages and call logs older than this are pruned daily",
                 onClick = { activeDialog = RulesDialog.RETENTION }
+            )
+        }
+
+        // Daily SITREP card
+        item {
+            RulesSummaryCard(
+                title = "Daily SITREP",
+                valueText = state.sitrepTime,
+                subtitle = "Daily summary of unread counts by Lane, Deleted Messages, and Screened Calls",
+                onClick = { activeDialog = RulesDialog.SITREP_TIME }
+            )
+        }
+
+        // Offline encrypted backup card
+        item {
+            BackupCard(
+                state = state,
+                enabled = backupManager != null && !state.backupInProgress,
+                onExportClick = {
+                    viewModel.clearBackupNotice()
+                    val fileName = "qrf-backup-${LocalDate.now()}.qrfbak"
+                    runCatching { exportBackupLauncher.launch(fileName) }
+                },
+                onRestoreClick = {
+                    viewModel.clearBackupNotice()
+                    runCatching { importBackupLauncher.launch(arrayOf("*/*")) }
+                },
+                onDismissNotice = viewModel::clearBackupNotice
             )
         }
 
@@ -604,6 +665,76 @@ fun RulesScreen(
             onSave = { days ->
                 viewModel.setRetentionDays(days)
                 activeDialog = null
+            }
+        )
+        RulesDialog.SITREP_TIME -> SitrepTimeDialog(
+            currentTime = state.sitrepTime,
+            onDismiss = { activeDialog = null },
+            onSave = { time ->
+                viewModel.setSitrepTime(time)
+                activeDialog = null
+            },
+            onRunNow = {
+                activeDialog = null
+                viewModel.triggerSitrepNow()
+            }
+        )
+        RulesDialog.BACKUP_EXPORT -> BackupExportDialog(
+            onDismiss = {
+                pendingExportUri = null
+                activeDialog = null
+            },
+            onConfirm = { passphrase ->
+                val targetUri = pendingExportUri
+                pendingExportUri = null
+                activeDialog = null
+                val manager = backupManager ?: return@BackupExportDialog
+                if (targetUri == null) return@BackupExportDialog
+                viewModel.runBackupExport(passphrase.toCharArray()) { chars ->
+                    val bytesResult = manager.exportBackup(chars)
+                    if (bytesResult.isFailure) {
+                        return@runBackupExport Result.failure(
+                            bytesResult.exceptionOrNull() ?: IllegalStateException("Export failed")
+                        )
+                    }
+                    val bytes = bytesResult.getOrThrow()
+                    runCatching {
+                        withContext(Dispatchers.IO) {
+                            context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                                out.write(bytes)
+                                out.flush()
+                            } ?: error("Unable to open destination file for writing")
+                        }
+                        "Encrypted backup saved (${bytes.size / 1024} KB)."
+                    }
+                }
+            }
+        )
+        RulesDialog.BACKUP_RESTORE_CONFIRM -> BackupRestoreConfirmDialog(
+            onDismiss = {
+                pendingRestoreUri = null
+                activeDialog = null
+            },
+            onConfirm = { passphrase ->
+                val sourceUri = pendingRestoreUri
+                pendingRestoreUri = null
+                activeDialog = null
+                val manager = backupManager ?: return@BackupRestoreConfirmDialog
+                if (sourceUri == null) return@BackupRestoreConfirmDialog
+                viewModel.runBackupRestore(passphrase.toCharArray()) { chars ->
+                    val bytesResult = runCatching {
+                        withContext(Dispatchers.IO) {
+                            readBoundedBytes(context, sourceUri, MAX_RESTORE_FILE_BYTES)
+                        }
+                    }
+                    if (bytesResult.isFailure) {
+                        return@runBackupRestore Result.failure(
+                            bytesResult.exceptionOrNull() ?: IllegalStateException("Unable to read backup file")
+                        )
+                    }
+                    manager.restoreBackup(bytesResult.getOrThrow(), chars)
+                        .map { "Backup restored. Database and preferences replaced." }
+                }
             }
         )
         RulesDialog.PIN_SETUP -> PinSetupDialog(
@@ -1412,6 +1543,349 @@ private fun RetentionDialog(
 }
 
 private fun ruleCountLabel(count: Int): String = if (count == 1) "1 rule" else "$count rules"
+
+private fun readBoundedBytes(context: Context, uri: Uri, maxBytes: Int): ByteArray {
+    val input = context.contentResolver.openInputStream(uri)
+        ?: error("Unable to open selected backup file")
+    return input.use { stream ->
+        val buffer = ByteArray(16 * 1024)
+        val out = ByteArrayOutputStream()
+        var total = 0
+        while (true) {
+            val read = stream.read(buffer)
+            if (read == -1) break
+            total += read
+            if (total > maxBytes) {
+                error("Backup file exceeds maximum supported size (${maxBytes / (1024 * 1024)} MB)")
+            }
+            out.write(buffer, 0, read)
+        }
+        out.toByteArray()
+    }
+}
+
+@Composable
+private fun BackupCard(
+    state: RulesUiState,
+    enabled: Boolean,
+    onExportClick: () -> Unit,
+    onRestoreClick: () -> Unit,
+    onDismissNotice: () -> Unit
+) {
+    QrfCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Backup",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = QrfColors.TextPrimary
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "Offline passphrase-encrypted export & full-replace restore",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = QrfColors.TextSecondary
+                )
+            }
+            if (state.backupInProgress) {
+                StatusPill(
+                    text = "Working…",
+                    textColor = QrfColors.AccentPrimary,
+                    backgroundColor = QrfColors.AccentPrimaryMuted
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = onExportClick,
+                enabled = enabled,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = QrfColors.AccentPrimary,
+                    contentColor = QrfColors.Background
+                ),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Export")
+            }
+            OutlinedButton(
+                onClick = onRestoreClick,
+                enabled = enabled,
+                border = BorderStroke(1.dp, QrfColors.Border),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Restore", color = QrfColors.TextPrimary)
+            }
+        }
+        val status = state.backupStatusMessage
+        val error = state.backupErrorMessage
+        if (status != null || error != null) {
+            Spacer(modifier = Modifier.height(10.dp))
+            val isError = error != null
+            val fg = if (isError) QrfColors.AccentDanger else QrfColors.AccentHealthy
+            val bg = if (isError) QrfColors.DangerSurface else QrfColors.AccentHealthyMuted
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = bg,
+                border = BorderStroke(1.dp, fg.copy(alpha = 0.45f))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = error ?: status.orEmpty(),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = fg,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = onDismissNotice,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                    ) {
+                        Text("OK", color = fg, style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SitrepTimeDialog(
+    currentTime: String,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+    onRunNow: () -> Unit
+) {
+    var input by remember { mutableStateOf(currentTime) }
+    val presets = listOf("07:00", "09:00", "12:00", "18:00", "20:00", "22:00")
+    val isValid = QrfPreferences.isValidSitrepTime(input.trim())
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = QrfColors.Surface,
+        titleContentColor = QrfColors.TextPrimary,
+        textContentColor = QrfColors.TextSecondary,
+        title = { Text("Daily SITREP schedule") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Choose when QRF posts your once-daily summary (24-hour HH:mm).")
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(presets) { preset ->
+                        FilterChip(
+                            selected = input.trim() == preset,
+                            onClick = { input = preset },
+                            label = { Text(preset) },
+                            colors = qrfFilterChipColors()
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it.take(5) },
+                    label = { Text("Time (HH:mm)") },
+                    placeholder = { Text("20:00") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = qrfTextFieldColors()
+                )
+                if (!isValid) {
+                    Text(
+                        text = "Use 24-hour HH:mm format (00:00–23:59)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = QrfColors.AccentDanger
+                    )
+                }
+                OutlinedButton(
+                    onClick = onRunNow,
+                    border = BorderStroke(1.dp, QrfColors.Border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Generate & post now", color = QrfColors.AccentPrimary)
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = QrfColors.TextSecondary)
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(input.trim()) },
+                enabled = isValid,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = QrfColors.AccentPrimary,
+                    contentColor = QrfColors.Background
+                )
+            ) {
+                Text("Save")
+            }
+        }
+    )
+}
+
+@Composable
+private fun BackupExportDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var passphrase by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf("") }
+    val valid = passphrase.isNotBlank() && passphrase == confirm
+
+    AlertDialog(
+        onDismissRequest = {
+            passphrase = ""
+            confirm = ""
+            onDismiss()
+        },
+        containerColor = QrfColors.Surface,
+        titleContentColor = QrfColors.TextPrimary,
+        textContentColor = QrfColors.TextSecondary,
+        title = { Text("Encrypt backup") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Set a passphrase for this offline backup (PBKDF2 + AES-256-GCM). It cannot be recovered if forgotten."
+                )
+                OutlinedTextField(
+                    value = passphrase,
+                    onValueChange = { passphrase = it },
+                    label = { Text("Passphrase") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = qrfTextFieldColors()
+                )
+                OutlinedTextField(
+                    value = confirm,
+                    onValueChange = { confirm = it },
+                    label = { Text("Confirm passphrase") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = qrfTextFieldColors()
+                )
+                if (confirm.isNotEmpty() && passphrase != confirm) {
+                    Text(
+                        text = "Passphrases do not match",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = QrfColors.AccentDanger
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = {
+                    passphrase = ""
+                    confirm = ""
+                    onDismiss()
+                }
+            ) {
+                Text("Cancel", color = QrfColors.TextSecondary)
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val value = passphrase
+                    passphrase = ""
+                    confirm = ""
+                    onConfirm(value)
+                },
+                enabled = valid,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = QrfColors.AccentPrimary,
+                    contentColor = QrfColors.Background
+                )
+            ) {
+                Text("Export")
+            }
+        }
+    )
+}
+
+@Composable
+private fun BackupRestoreConfirmDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var passphrase by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = {
+            passphrase = ""
+            onDismiss()
+        },
+        containerColor = QrfColors.Surface,
+        titleContentColor = QrfColors.TextPrimary,
+        textContentColor = QrfColors.TextSecondary,
+        title = { Text("Replace all local data?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Restoring this backup performs an atomic full replace: it replaces all existing messages, conversations, rules, allow/block lists, call logs, and preferences."
+                )
+                Text(
+                    "The backup is decrypted and verified before your live database is touched.",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = QrfColors.TextSecondary
+                )
+                OutlinedTextField(
+                    value = passphrase,
+                    onValueChange = { passphrase = it },
+                    label = { Text("Backup passphrase") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = qrfTextFieldColors()
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = {
+                    passphrase = ""
+                    onDismiss()
+                }
+            ) {
+                Text("Cancel", color = QrfColors.TextSecondary)
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val value = passphrase
+                    passphrase = ""
+                    onConfirm(value)
+                },
+                enabled = passphrase.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = QrfColors.AccentDanger,
+                    contentColor = QrfColors.Background
+                )
+            ) {
+                Text("Replace all data")
+            }
+        }
+    )
+}
 
 @Composable
 private fun PinSetupDialog(
