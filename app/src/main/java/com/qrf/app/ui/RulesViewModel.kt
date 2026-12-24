@@ -26,10 +26,14 @@ data class RulesUiState(
     val noiseAppCount: Int = 0,
     val noiseRuleCount: Int = 0,
     val retentionDays: Int = QrfPreferences.DEFAULT_RETENTION_DAYS,
+    val sitrepTime: String = QrfPreferences.DEFAULT_SITREP_TIME,
     val appLockEnabled: Boolean = false,
     val flagSecureEnabled: Boolean = true,
     val pinConfigured: Boolean = false,
     val isSavingPin: Boolean = false,
+    val backupInProgress: Boolean = false,
+    val backupStatusMessage: String? = null,
+    val backupErrorMessage: String? = null,
     val edgePanelEnabled: Boolean = false,
     val edgePanelOnRight: Boolean = true,
     val edgePanelVerticalFraction: Float = QrfPreferences.DEFAULT_EDGE_PANEL_VERTICAL_FRACTION,
@@ -54,17 +58,49 @@ class RulesViewModel(
     healthStatus: StateFlow<HealthStatus>,
     private val onRefreshHealth: () -> Unit,
     scope: CoroutineScope,
-    private val mutationScope: CoroutineScope = scope
+    private val mutationScope: CoroutineScope = scope,
+    private val onSitrepTimeChanged: (String) -> Unit = {},
+    private val onRunSitrepNow: (suspend () -> Result<String>)? = null,
+    private val onHistoryErased: () -> Unit = {},
+    private val onBackupNoticeChanged: (String?, String?) -> Unit = { _, _ -> },
+    initialBackupStatusMessage: String? = null,
+    initialBackupErrorMessage: String? = null
 ) {
     private val isSavingPinFlow = MutableStateFlow(false)
+    private data class BackupUiState(
+        val inProgress: Boolean = false,
+        val statusMessage: String? = null,
+        val errorMessage: String? = null
+    )
+    private val backupStateFlow = MutableStateFlow(
+        BackupUiState(
+            statusMessage = initialBackupStatusMessage,
+            errorMessage = initialBackupErrorMessage
+        )
+    )
+
+    private data class CoreRulesData(
+        val accounts: List<SourceAccountEntity>,
+        val rules: List<TriageRuleEntity>,
+        val settings: com.qrf.app.data.prefs.QrfSettings,
+        val health: HealthStatus
+    )
 
     val uiState: StateFlow<RulesUiState> = combine(
-        repository.observeSourceAccounts(),
-        repository.observeTriageRules(),
-        preferences.settings,
-        healthStatus,
-        isSavingPinFlow
-    ) { accounts, rules, settings, health, savingPin ->
+        combine(
+            repository.observeSourceAccounts(),
+            repository.observeTriageRules(),
+            preferences.settings,
+            healthStatus,
+            ::CoreRulesData
+        ),
+        isSavingPinFlow,
+        backupStateFlow
+    ) { core, savingPin, backup ->
+        val accounts = core.accounts
+        val rules = core.rules
+        val settings = core.settings
+        val health = core.health
         RulesUiState(
             captureAppCount = accounts.count { it.captureEnabled },
             urgentRuleCount = rules.count { it.enabled && it.lane == Lane.URGENT },
@@ -74,10 +110,14 @@ class RulesViewModel(
             },
             noiseRuleCount = rules.count { it.enabled && it.lane == Lane.NOISE },
             retentionDays = settings.retentionDays,
+            sitrepTime = settings.sitrepTime,
             appLockEnabled = settings.appLockEnabled,
             flagSecureEnabled = settings.flagSecureEnabled,
             pinConfigured = !settings.pinHash.isNullOrBlank(),
             isSavingPin = savingPin,
+            backupInProgress = backup.inProgress,
+            backupStatusMessage = backup.statusMessage,
+            backupErrorMessage = backup.errorMessage,
             edgePanelEnabled = settings.edgePanelEnabled,
             edgePanelOnRight = settings.edgePanelOnRight,
             edgePanelVerticalFraction = settings.edgePanelVerticalFraction,
@@ -92,9 +132,12 @@ class RulesViewModel(
         started = SharingStarted.Eagerly,
         initialValue = RulesUiState(
             retentionDays = preferences.settings.value.retentionDays,
+            sitrepTime = preferences.settings.value.sitrepTime,
             appLockEnabled = preferences.settings.value.appLockEnabled,
             flagSecureEnabled = preferences.settings.value.flagSecureEnabled,
             pinConfigured = !preferences.settings.value.pinHash.isNullOrBlank(),
+            backupStatusMessage = initialBackupStatusMessage,
+            backupErrorMessage = initialBackupErrorMessage,
             edgePanelEnabled = preferences.settings.value.edgePanelEnabled,
             edgePanelOnRight = preferences.settings.value.edgePanelOnRight,
             edgePanelVerticalFraction = preferences.settings.value.edgePanelVerticalFraction,
@@ -196,6 +239,95 @@ class RulesViewModel(
         }
     }
 
+    fun setSitrepTime(time: String) {
+        val cleaned = time.trim()
+        if (!QrfPreferences.isValidSitrepTime(cleaned)) return
+        preferences.sitrepTime = cleaned
+        onSitrepTimeChanged(cleaned)
+    }
+
+    fun triggerSitrepNow() {
+        val runner = onRunSitrepNow ?: return
+        if (backupStateFlow.value.inProgress) return
+        mutationScope.launch {
+            runner()
+                .onSuccess { message ->
+                    setBackupNotice(status = message, error = null)
+                }
+                .onFailure { err ->
+                    setBackupNotice(status = null, error = err.message ?: "Unable to generate Daily SITREP")
+                }
+        }
+    }
+
+    fun runBackupExport(
+        passphrase: CharArray,
+        action: suspend (CharArray) -> Result<String>
+    ) {
+        val copy = passphrase.copyOf()
+        if (backupStateFlow.value.inProgress) {
+            copy.fill('\u0000')
+            return
+        }
+        backupStateFlow.value = BackupUiState(inProgress = true)
+        onBackupNoticeChanged(null, null)
+        mutationScope.launch {
+            try {
+                action(copy)
+                    .onSuccess { msg ->
+                        setBackupNotice(status = msg, error = null)
+                    }
+                    .onFailure { err ->
+                        setBackupNotice(status = null, error = err.message ?: "Backup export failed")
+                    }
+            } finally {
+                copy.fill('\u0000')
+            }
+        }
+    }
+
+    fun runBackupRestore(
+        passphrase: CharArray,
+        action: suspend (CharArray) -> Result<String>
+    ) {
+        val copy = passphrase.copyOf()
+        if (backupStateFlow.value.inProgress) {
+            copy.fill('\u0000')
+            return
+        }
+        backupStateFlow.value = BackupUiState(inProgress = true)
+        onBackupNoticeChanged(null, null)
+        mutationScope.launch {
+            try {
+                action(copy)
+                    .onSuccess { msg ->
+                        setBackupNotice(status = msg, error = null)
+                    }
+                    .onFailure { err ->
+                        setBackupNotice(
+                            status = null,
+                            error = err.message ?: "Backup restore failed. Live data was not changed."
+                        )
+                    }
+            } finally {
+                copy.fill('\u0000')
+            }
+        }
+    }
+
+    fun clearBackupNotice() {
+        setBackupNotice(status = null, error = null)
+    }
+
+    private fun setBackupNotice(status: String?, error: String?) {
+        backupStateFlow.value = BackupUiState(
+            inProgress = false,
+            statusMessage = status,
+            errorMessage = error
+        )
+        onBackupNoticeChanged(status, error)
+    }
+
     fun setAppLockEnabled(enabled: Boolean) {
         preferences.appLockEnabled = enabled
     }
@@ -243,6 +375,7 @@ class RulesViewModel(
     fun eraseAllHistory() {
         mutationScope.launch {
             repository.eraseAllHistory()
+            onHistoryErased()
         }
     }
 

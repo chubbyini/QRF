@@ -47,8 +47,17 @@ android {
     }
 }
 
+val debugMergedManifest = layout.buildDirectory.file(
+    "intermediates/merged_manifests/debug/processDebugManifest/AndroidManifest.xml"
+)
+val releaseMergedManifest = layout.buildDirectory.file(
+    "intermediates/merged_manifests/release/processReleaseManifest/AndroidManifest.xml"
+)
+
 tasks.withType<Test>().configureEach {
-    dependsOn("processDebugManifest")
+    dependsOn("processDebugManifest", "processReleaseManifest")
+    inputs.file(debugMergedManifest).withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file(releaseMergedManifest).withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
 ksp {

@@ -55,7 +55,7 @@ class QrfTypeConverters {
         CallEntryEntity::class,
         CallLogEntity::class
     ],
-    version = 1,
+    version = QrfDatabase.SCHEMA_VERSION,
     exportSchema = true
 )
 @TypeConverters(QrfTypeConverters::class)
@@ -68,6 +68,7 @@ abstract class QrfDatabase : RoomDatabase() {
 
     companion object {
         const val DATABASE_NAME = "qrf_vault.db"
+        const val SCHEMA_VERSION = 1
 
         @Volatile
         private var sqlCipherLoaded = false

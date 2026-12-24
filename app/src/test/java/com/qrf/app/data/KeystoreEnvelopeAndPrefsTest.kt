@@ -155,4 +155,40 @@ class KeystoreEnvelopeAndPrefsTest {
         assertThrows(IllegalArgumentException::class.java) { prefs.sitrepTime = "25:00" }
         assertThrows(IllegalArgumentException::class.java) { prefs.sitrepTime = "8:30" }
     }
+
+    @Test
+    fun replaceSettingsAtomicallyOverwritesAllFieldsAndRejectsInvalidInput() {
+        val store = InMemoryKeyValueStore()
+        val cipher = CountingCipher()
+        val prefs = QrfPreferences(store, cipher)
+        prefs.pinHash = "old-hash"
+        prefs.sitrepTime = "18:00"
+
+        val next = com.qrf.app.data.prefs.QrfSettings(
+            focusMode = FocusMode.SILENT,
+            callMode = CallMode.BLOCK_LIST,
+            appLockEnabled = true,
+            flagSecureEnabled = false,
+            retentionDays = 14,
+            dismissOriginalsGlobal = true,
+            allowAllSavedContacts = true,
+            rejectInsteadOfSilenceDefault = true,
+            repeatCallerConfig = RepeatCallerConfig(enabled = false, thresholdCalls = 4, windowMinutes = 20),
+            autoSmsConfig = AutoSmsConfig(enabled = true, template = "Restored", cooldownMinutes = 15),
+            sitrepTime = "06:45",
+            pinHash = null,
+            edgePanelEnabled = true,
+            edgePanelOnRight = false,
+            edgePanelVerticalFraction = 0.25f
+        )
+
+        prefs.replaceSettings(next)
+        assertEquals(next, prefs.settings.value)
+        assertEquals(null, prefs.pinHash)
+
+        assertThrows(IllegalArgumentException::class.java) {
+            prefs.replaceSettings(next.copy(sitrepTime = "99:00"))
+        }
+        assertEquals("06:45", prefs.sitrepTime)
+    }
 }

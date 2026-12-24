@@ -239,6 +239,59 @@ class RulesViewModelTest {
         assertEquals(1, persistence.eraseAllHistoryCalls)
     }
 
+    @Test
+    fun `sitrep time validation and backup export-restore state transitions work cleanly`() = runTest(testDispatcher) {
+        val scheduledTimes = mutableListOf<String>()
+        var historyErasedNotified = false
+        val viewModel = RulesViewModel(
+            repository = repository,
+            preferences = preferences,
+            healthStatus = healthFlow,
+            onRefreshHealth = { refreshCalls++ },
+            scope = backgroundScope,
+            onSitrepTimeChanged = { scheduledTimes += it },
+            onHistoryErased = { historyErasedNotified = true }
+        )
+        runCurrent()
+
+        viewModel.setSitrepTime("bad-time")
+        assertEquals(QrfPreferences.DEFAULT_SITREP_TIME, viewModel.uiState.value.sitrepTime)
+        assertTrue(scheduledTimes.isEmpty())
+
+        viewModel.setSitrepTime("09:15")
+        runCurrent()
+        assertEquals("09:15", viewModel.uiState.value.sitrepTime)
+        assertEquals(listOf("09:15"), scheduledTimes)
+
+        viewModel.eraseAllHistory()
+        runCurrent()
+        assertTrue(historyErasedNotified)
+
+        val passphrase = "test-pass".toCharArray()
+        viewModel.runBackupExport(passphrase) { chars ->
+            assertEquals("test-pass", String(chars))
+            Result.success("Exported OK")
+        }
+        runCurrent()
+        assertEquals("test-pass", String(passphrase))
+        assertFalse(viewModel.uiState.value.backupInProgress)
+        assertEquals("Exported OK", viewModel.uiState.value.backupStatusMessage)
+        assertEquals(null, viewModel.uiState.value.backupErrorMessage)
+
+        viewModel.runBackupRestore("wrong".toCharArray()) {
+            Result.failure(IllegalArgumentException("Bad passphrase"))
+        }
+        runCurrent()
+        assertFalse(viewModel.uiState.value.backupInProgress)
+        assertEquals(null, viewModel.uiState.value.backupStatusMessage)
+        assertEquals("Bad passphrase", viewModel.uiState.value.backupErrorMessage)
+
+        viewModel.clearBackupNotice()
+        runCurrent()
+        assertEquals(null, viewModel.uiState.value.backupStatusMessage)
+        assertEquals(null, viewModel.uiState.value.backupErrorMessage)
+    }
+
     private class InMemoryKeyValueStore : KeyValueStore {
         private val data = mutableMapOf<String, String>()
         override fun getString(key: String): String? = data[key]

@@ -18,6 +18,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -26,8 +27,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.qrf.app.AppContainer
+import com.qrf.app.QrfApplication
+import com.qrf.app.data.worker.SitrepWorker
 import com.qrf.app.ui.CallsViewModel
 import com.qrf.app.ui.RulesViewModel
 import com.qrf.app.ui.components.QrfIcons
@@ -59,6 +63,18 @@ fun QrfNavHost(
 ) {
     var selectedTab by rememberSaveable { mutableStateOf(QrfTab.INBOX) }
     var openConversationId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var persistentBackupStatus by rememberSaveable { mutableStateOf<String?>(null) }
+    var persistentBackupError by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val dbVersion by container.databaseVersion.collectAsState()
+    val latestSitrep by container.sitrepStore.latest.collectAsState()
+    val context = LocalContext.current
+
+    LaunchedEffect(dbVersion) {
+        if (dbVersion > 0) {
+            openConversationId = null
+        }
+    }
 
     LaunchedEffect(pendingConversationId) {
         if (pendingConversationId != null && pendingConversationId > 0L) {
@@ -68,17 +84,35 @@ fun QrfNavHost(
     }
 
     val navScope = rememberCoroutineScope()
-    val rulesViewModel = remember(container, navScope) {
+    val rulesViewModel = remember(container, navScope, dbVersion) {
         RulesViewModel(
             repository = container.messageRepository,
             preferences = container.preferences,
             healthStatus = container.notificationHealthMonitor.status,
             onRefreshHealth = { container.notificationHealthMonitor.refresh() },
             scope = navScope,
-            mutationScope = container.backgroundScope
+            mutationScope = container.backgroundScope,
+            onSitrepTimeChanged = { newTime ->
+                SitrepWorker.scheduleDaily(container.appContext, newTime, replaceExisting = true)
+            },
+            onRunSitrepNow = {
+                runCatching {
+                    val app = context.applicationContext as? QrfApplication
+                        ?: error("Application unavailable")
+                    val summary = SitrepWorker.generateAndPostNow(app)
+                    "Daily SITREP updated: ${summary.formatNotificationText()}"
+                }
+            },
+            onHistoryErased = { container.sitrepStore.clear() },
+            onBackupNoticeChanged = { status, error ->
+                persistentBackupStatus = status
+                persistentBackupError = error
+            },
+            initialBackupStatusMessage = persistentBackupStatus,
+            initialBackupErrorMessage = persistentBackupError
         )
     }
-    val callsViewModel = remember(container, navScope) {
+    val callsViewModel = remember(container, navScope, dbVersion) {
         CallsViewModel(
             repository = container.callRepository,
             preferences = container.preferences,
@@ -158,7 +192,9 @@ fun QrfNavHost(
                         repository = container.messageRepository,
                         preferences = container.preferences,
                         mutationScope = container.backgroundScope,
-                        onOpenThread = { openConversationId = it }
+                        onOpenThread = { openConversationId = it },
+                        latestSitrep = latestSitrep,
+                        onDismissSitrep = { container.sitrepStore.clear() }
                     )
                     QrfTab.CALLS -> CallsScreen(viewModel = callsViewModel)
                     QrfTab.DELETED -> DeletedScreen(
@@ -169,7 +205,10 @@ fun QrfNavHost(
                         repository = container.messageRepository,
                         onOpenThread = { openConversationId = it }
                     )
-                    QrfTab.RULES -> RulesScreen(viewModel = rulesViewModel)
+                    QrfTab.RULES -> RulesScreen(
+                        viewModel = rulesViewModel,
+                        backupManager = container.backupManager
+                    )
                 }
             }
         }
