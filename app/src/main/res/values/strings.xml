@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">QRF</string>
+    <string name="notification_listener_label">QRF Notification Listener</string>
+    <string name="call_screening_service_label">QRF Call Screening</string>
+    <string name="widget_label">QRF Waymark</string>
+    <string name="widget_waymark_cd">Sojourner waymark</string>
+    <string name="qs_tile_label">QRF Focus</string>
+    <string name="channel_vip_name">VIP Alerts</string>
+    <string name="channel_snooze_name">Snooze Reminders</string>
+    <string name="channel_sitrep_name">Daily SITREP</string>
+</resources>

@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.Qrf" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#FF0B1020</item>
+        <item name="android:statusBarColor">#FF0B1020</item>
+        <item name="android:navigationBarColor">#FF0B1020</item>
+    </style>
+</resources>
