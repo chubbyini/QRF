@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">QRF</string>
+    <string name="spike_listener_label">QRF Spike Listener</string>
+</resources>
