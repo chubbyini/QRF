@@ -59,6 +59,20 @@ interface SourceAccountDao {
     }
 }
 
+data class ConversationSummary(
+    @Embedded val conversation: ConversationEntity,
+    val sourceLabel: String,
+    val sourceBadge: String,
+    val packageName: String,
+    val profileId: Int,
+    val lastMessageText: String?,
+    val lastMessageSender: String?,
+    val lastMessageDeleted: Boolean,
+    val hasOtp: Boolean,
+    val hasDeleted: Boolean,
+    val hasUrgentMessage: Boolean
+)
+
 @Dao
 interface ConversationDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
@@ -76,8 +90,60 @@ interface ConversationDao {
     @Query("SELECT * FROM conversation WHERE lane = :lane ORDER BY pinned DESC, lastMessageAt DESC")
     fun observeByLane(lane: Lane): Flow<List<ConversationEntity>>
 
+    @Query(
+        "SELECT c.*, " +
+            "s.label AS sourceLabel, " +
+            "s.badge AS sourceBadge, " +
+            "s.packageName AS packageName, " +
+            "s.profileId AS profileId, " +
+            "(SELECT m.text FROM message m WHERE m.conversationId = c.id ORDER BY m.sentAt DESC, m.id DESC LIMIT 1) AS lastMessageText, " +
+            "(SELECT m.sender FROM message m WHERE m.conversationId = c.id ORDER BY m.sentAt DESC, m.id DESC LIMIT 1) AS lastMessageSender, " +
+            "COALESCE((SELECT CASE WHEN m.deletedAt IS NOT NULL THEN 1 ELSE 0 END FROM message m WHERE m.conversationId = c.id ORDER BY m.sentAt DESC, m.id DESC LIMIT 1), 0) AS lastMessageDeleted, " +
+            "EXISTS(SELECT 1 FROM message m WHERE m.conversationId = c.id AND m.detectedOtp IS NOT NULL AND m.deletedAt IS NULL) AS hasOtp, " +
+            "EXISTS(SELECT 1 FROM message m WHERE m.conversationId = c.id AND m.deletedAt IS NOT NULL) AS hasDeleted, " +
+            "EXISTS(SELECT 1 FROM message m WHERE m.conversationId = c.id AND m.messageLane = :urgentLane) AS hasUrgentMessage " +
+            "FROM conversation c " +
+            "INNER JOIN source_account s ON c.sourceAccountId = s.id " +
+            "ORDER BY c.pinned DESC, c.lastMessageAt DESC"
+    )
+    fun observeSummaries(urgentLane: Lane = Lane.URGENT): Flow<List<ConversationSummary>>
+
+    @Query(
+        "SELECT c.*, " +
+            "s.label AS sourceLabel, " +
+            "s.badge AS sourceBadge, " +
+            "s.packageName AS packageName, " +
+            "s.profileId AS profileId, " +
+            "(SELECT m.text FROM message m WHERE m.conversationId = c.id ORDER BY m.sentAt DESC, m.id DESC LIMIT 1) AS lastMessageText, " +
+            "(SELECT m.sender FROM message m WHERE m.conversationId = c.id ORDER BY m.sentAt DESC, m.id DESC LIMIT 1) AS lastMessageSender, " +
+            "COALESCE((SELECT CASE WHEN m.deletedAt IS NOT NULL THEN 1 ELSE 0 END FROM message m WHERE m.conversationId = c.id ORDER BY m.sentAt DESC, m.id DESC LIMIT 1), 0) AS lastMessageDeleted, " +
+            "EXISTS(SELECT 1 FROM message m WHERE m.conversationId = c.id AND m.detectedOtp IS NOT NULL AND m.deletedAt IS NULL) AS hasOtp, " +
+            "EXISTS(SELECT 1 FROM message m WHERE m.conversationId = c.id AND m.deletedAt IS NOT NULL) AS hasDeleted, " +
+            "EXISTS(SELECT 1 FROM message m WHERE m.conversationId = c.id AND m.messageLane = :urgentLane) AS hasUrgentMessage " +
+            "FROM conversation c " +
+            "INNER JOIN source_account s ON c.sourceAccountId = s.id " +
+            "WHERE c.id = :id " +
+            "LIMIT 1"
+    )
+    fun observeSummaryById(id: Long, urgentLane: Lane = Lane.URGENT): Flow<ConversationSummary?>
+
     @Update
     suspend fun update(entity: ConversationEntity)
+
+    @Query("UPDATE conversation SET pinned = :pinned WHERE id = :id")
+    suspend fun updatePinned(id: Long, pinned: Boolean)
+
+    @Query("UPDATE conversation SET lane = :lane, laneOverridden = :laneOverridden WHERE id = :id")
+    suspend fun updateLane(id: Long, lane: Lane, laneOverridden: Boolean)
+
+    @Query("UPDATE conversation SET unreadCount = 0 WHERE id = :id")
+    suspend fun clearUnread(id: Long)
+
+    @Query("DELETE FROM conversation WHERE sourceAccountId = :sourceAccountId")
+    suspend fun deleteBySourceAccount(sourceAccountId: Long): Int
+
+    @Query("DELETE FROM conversation")
+    suspend fun deleteAll(): Int
 
     @Query("UPDATE conversation SET snoozedUntil = :snoozedUntil WHERE id = :id")
     suspend fun updateSnooze(id: Long, snoozedUntil: Long?)
@@ -156,6 +222,24 @@ interface MessageDao {
 
     @Query("SELECT * FROM message WHERE deletedAt IS NOT NULL ORDER BY deletedAt DESC, id DESC")
     fun observeDeleted(): Flow<List<MessageEntity>>
+
+    @Query(
+        "SELECT m.*, " +
+            "c.sourceAccountId AS sourceAccountId, " +
+            "c.threadKey AS threadKey, " +
+            "c.title AS threadTitle, " +
+            "c.lane AS conversationLane, " +
+            "s.label AS sourceLabel, " +
+            "s.badge AS sourceBadge, " +
+            "s.packageName AS packageName, " +
+            "s.profileId AS profileId " +
+            "FROM message m " +
+            "INNER JOIN conversation c ON m.conversationId = c.id " +
+            "INNER JOIN source_account s ON c.sourceAccountId = s.id " +
+            "WHERE m.deletedAt IS NOT NULL " +
+            "ORDER BY m.deletedAt DESC, m.id DESC"
+    )
+    fun observeDeletedWithThread(): Flow<List<MessageWithThread>>
 
     @Query("UPDATE message SET deletedAt = :deletedAt WHERE fingerprint IN (:fingerprints) AND deletedAt IS NULL")
     suspend fun markDeletedByFingerprints(fingerprints: List<String>, deletedAt: Long): Int
@@ -305,4 +389,7 @@ interface CallDao {
 
     @Query("DELETE FROM call_log WHERE calledAt < :cutoffMs")
     suspend fun deleteLogsOlderThan(cutoffMs: Long): Int
+
+    @Query("DELETE FROM call_log")
+    suspend fun deleteAllLogs(): Int
 }

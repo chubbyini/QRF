@@ -2,6 +2,7 @@ package com.qrf.app.data.repo
 
 import androidx.room.withTransaction
 import com.qrf.app.data.db.ConversationEntity
+import com.qrf.app.data.db.ConversationSummary
 import com.qrf.app.data.db.MessageEntity
 import com.qrf.app.data.db.MessageWithThread
 import com.qrf.app.data.db.QrfDatabase
@@ -44,7 +45,13 @@ internal interface MessagePersistence {
         label: String,
         badge: String
     ): SourceAccountEntity
+    suspend fun updateSourceAccount(entity: SourceAccountEntity)
+    fun observeSourceAccounts(): Flow<List<SourceAccountEntity>>
     suspend fun getEnabledTriageRules(): List<TriageRuleEntity>
+    fun observeTriageRules(): Flow<List<TriageRuleEntity>>
+    suspend fun insertTriageRule(entity: TriageRuleEntity): Long
+    suspend fun updateTriageRule(entity: TriageRuleEntity)
+    suspend fun deleteTriageRule(id: Long)
     suspend fun getConversation(sourceAccountId: Long, threadKey: String): ConversationEntity?
     suspend fun upsertConversationAndReturnId(
         sourceAccountId: Long,
@@ -54,6 +61,10 @@ internal interface MessagePersistence {
         lastMessageAt: Long
     ): Long
     suspend fun getConversationById(id: Long): ConversationEntity?
+    fun observeConversations(): Flow<List<ConversationSummary>>
+    fun observeConversationSummary(id: Long): Flow<ConversationSummary?>
+    fun observeMessages(conversationId: Long): Flow<List<MessageEntity>>
+    fun observeDeletedWithThread(): Flow<List<MessageWithThread>>
     suspend fun getRecentActiveMessages(conversationId: Long, limit: Int): List<MessageEntity>
     suspend fun markMessagesDeleted(fingerprints: List<String>, deletedAt: Long): Int
     suspend fun insertMessageIgnore(entity: MessageEntity): Long
@@ -64,6 +75,9 @@ internal interface MessagePersistence {
         lastMessageAt: Long,
         incrementUnread: Int
     )
+    suspend fun updateConversationPinned(id: Long, pinned: Boolean)
+    suspend fun updateConversationLane(id: Long, lane: Lane, laneOverridden: Boolean)
+    suspend fun clearConversationUnread(id: Long)
     fun observeSearchFts(
         matchQuery: String,
         sourceAccountId: Long?,
@@ -76,6 +90,11 @@ internal interface MessagePersistence {
         deletedOnly: Boolean
     ): Flow<List<MessageWithThread>>
     suspend fun deleteMessagesOlderThan(cutoffMs: Long): Int
+    suspend fun deleteMessagesBySourceAccount(sourceAccountId: Long): Int
+    suspend fun deleteConversationsBySourceAccount(sourceAccountId: Long): Int
+    suspend fun deleteAllMessages(): Int
+    suspend fun deleteAllConversations(): Int
+    suspend fun deleteAllCallLogs(): Int
     suspend fun deleteCallLogsOlderThan(cutoffMs: Long): Int
     suspend fun updateConversationSnooze(id: Long, snoozedUntil: Long?)
     suspend fun clearExpiredSnoozes(nowMs: Long): Int
@@ -113,8 +132,29 @@ private class RoomMessagePersistence(
         }
     }
 
+    override suspend fun updateSourceAccount(entity: SourceAccountEntity) {
+        sourceAccountDao.update(entity)
+    }
+
+    override fun observeSourceAccounts(): Flow<List<SourceAccountEntity>> =
+        sourceAccountDao.observeAll()
+
     override suspend fun getEnabledTriageRules(): List<TriageRuleEntity> =
         triageRuleDao.getEnabled()
+
+    override fun observeTriageRules(): Flow<List<TriageRuleEntity>> =
+        triageRuleDao.observeAll()
+
+    override suspend fun insertTriageRule(entity: TriageRuleEntity): Long =
+        triageRuleDao.insert(entity)
+
+    override suspend fun updateTriageRule(entity: TriageRuleEntity) {
+        triageRuleDao.update(entity)
+    }
+
+    override suspend fun deleteTriageRule(id: Long) {
+        triageRuleDao.deleteById(id)
+    }
 
     override suspend fun getConversation(sourceAccountId: Long, threadKey: String): ConversationEntity? =
         conversationDao.getByAccountAndThread(sourceAccountId, threadKey)
@@ -135,6 +175,18 @@ private class RoomMessagePersistence(
 
     override suspend fun getConversationById(id: Long): ConversationEntity? =
         conversationDao.getById(id)
+
+    override fun observeConversations(): Flow<List<ConversationSummary>> =
+        conversationDao.observeSummaries()
+
+    override fun observeConversationSummary(id: Long): Flow<ConversationSummary?> =
+        conversationDao.observeSummaryById(id)
+
+    override fun observeMessages(conversationId: Long): Flow<List<MessageEntity>> =
+        messageDao.observeByConversation(conversationId)
+
+    override fun observeDeletedWithThread(): Flow<List<MessageWithThread>> =
+        messageDao.observeDeletedWithThread()
 
     override suspend fun getRecentActiveMessages(conversationId: Long, limit: Int): List<MessageEntity> =
         messageDao.getRecentActiveByConversation(conversationId = conversationId, limit = limit)
@@ -161,6 +213,18 @@ private class RoomMessagePersistence(
         )
     }
 
+    override suspend fun updateConversationPinned(id: Long, pinned: Boolean) {
+        conversationDao.updatePinned(id, pinned)
+    }
+
+    override suspend fun updateConversationLane(id: Long, lane: Lane, laneOverridden: Boolean) {
+        conversationDao.updateLane(id, lane, laneOverridden)
+    }
+
+    override suspend fun clearConversationUnread(id: Long) {
+        conversationDao.clearUnread(id)
+    }
+
     override fun observeSearchFts(
         matchQuery: String,
         sourceAccountId: Long?,
@@ -185,6 +249,21 @@ private class RoomMessagePersistence(
 
     override suspend fun deleteMessagesOlderThan(cutoffMs: Long): Int =
         messageDao.deleteOlderThan(cutoffMs)
+
+    override suspend fun deleteMessagesBySourceAccount(sourceAccountId: Long): Int =
+        messageDao.deleteBySourceAccount(sourceAccountId)
+
+    override suspend fun deleteConversationsBySourceAccount(sourceAccountId: Long): Int =
+        conversationDao.deleteBySourceAccount(sourceAccountId)
+
+    override suspend fun deleteAllMessages(): Int =
+        messageDao.deleteAll()
+
+    override suspend fun deleteAllConversations(): Int =
+        conversationDao.deleteAll()
+
+    override suspend fun deleteAllCallLogs(): Int =
+        callDao.deleteAllLogs()
 
     override suspend fun deleteCallLogsOlderThan(cutoffMs: Long): Int =
         callDao.deleteLogsOlderThan(cutoffMs)
@@ -479,6 +558,117 @@ class MessageRepository internal constructor(
 
     suspend fun getConversationById(id: Long): ConversationEntity? =
         persistence.getConversationById(id)
+
+    fun observeConversations(): Flow<List<ConversationSummary>> =
+        persistence.observeConversations()
+
+    fun observeConversationSummary(id: Long): Flow<ConversationSummary?> =
+        persistence.observeConversationSummary(id)
+
+    fun observeMessages(conversationId: Long): Flow<List<MessageEntity>> =
+        persistence.observeMessages(conversationId)
+
+    fun observeDeletedMessages(): Flow<List<MessageWithThread>> =
+        persistence.observeDeletedWithThread()
+
+    fun observeSourceAccounts(): Flow<List<SourceAccountEntity>> =
+        persistence.observeSourceAccounts()
+
+    suspend fun upsertSourceAccount(
+        packageName: String,
+        profileId: Int,
+        label: String,
+        badge: String,
+        captureEnabled: Boolean = true,
+        dismissOriginal: Boolean = false
+    ): Long = persistence.inTransaction {
+        val pkg = packageName.trim()
+        val resolvedLabel = label.trim().ifBlank { defaultSourceAccountMeta(pkg, profileId).first }
+        val resolvedBadge = badge.trim().ifBlank { defaultSourceAccountMeta(pkg, profileId).second }
+        val existing = persistence.getSourceAccount(pkg, profileId)
+        if (existing != null) {
+            persistence.updateSourceAccount(
+                existing.copy(
+                    label = resolvedLabel,
+                    badge = resolvedBadge,
+                    captureEnabled = captureEnabled,
+                    dismissOriginal = dismissOriginal
+                )
+            )
+            existing.id
+        } else {
+            val inserted = persistence.upsertSourceAccountAndGet(
+                packageName = pkg,
+                profileId = profileId,
+                label = resolvedLabel,
+                badge = resolvedBadge
+            )
+            if (!captureEnabled || dismissOriginal) {
+                persistence.updateSourceAccount(
+                    inserted.copy(
+                        captureEnabled = captureEnabled,
+                        dismissOriginal = dismissOriginal
+                    )
+                )
+            }
+            inserted.id
+        }
+    }
+
+    suspend fun updateSourceAccount(entity: SourceAccountEntity) {
+        persistence.updateSourceAccount(entity)
+    }
+
+    suspend fun setSourceAccountCapture(
+        account: SourceAccountEntity,
+        enabled: Boolean,
+        wipeHistory: Boolean = false
+    ) {
+        persistence.inTransaction {
+            persistence.updateSourceAccount(account.copy(captureEnabled = enabled))
+            if (!enabled && wipeHistory) {
+                persistence.deleteMessagesBySourceAccount(account.id)
+                persistence.deleteConversationsBySourceAccount(account.id)
+            }
+        }
+    }
+
+    fun observeTriageRules(): Flow<List<TriageRuleEntity>> =
+        persistence.observeTriageRules()
+
+    suspend fun saveTriageRule(entity: TriageRuleEntity): Long {
+        val normalized = entity.copy(pattern = entity.pattern.trim())
+        return if (normalized.id == 0L) {
+            persistence.insertTriageRule(normalized)
+        } else {
+            persistence.updateTriageRule(normalized)
+            normalized.id
+        }
+    }
+
+    suspend fun deleteTriageRule(id: Long) {
+        persistence.deleteTriageRule(id)
+    }
+
+    suspend fun setConversationPinned(id: Long, pinned: Boolean) {
+        persistence.updateConversationPinned(id, pinned)
+    }
+
+    suspend fun setConversationLaneOverride(id: Long, lane: Lane, overridden: Boolean) {
+        persistence.updateConversationLane(id, lane, overridden)
+    }
+
+    suspend fun markConversationRead(id: Long) {
+        persistence.clearConversationUnread(id)
+    }
+
+    suspend fun eraseAllHistory() {
+        persistence.inTransaction {
+            persistence.deleteAllMessages()
+            persistence.deleteAllConversations()
+            persistence.deleteAllCallLogs()
+        }
+    }
 
     suspend fun updateConversationSnooze(id: Long, snoozedUntil: Long?) {
         persistence.updateConversationSnooze(id, snoozedUntil)

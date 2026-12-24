@@ -1,6 +1,7 @@
 package com.qrf.app.data
 
 import com.qrf.app.data.db.ConversationEntity
+import com.qrf.app.data.db.ConversationSummary
 import com.qrf.app.data.db.MessageEntity
 import com.qrf.app.data.db.MessageWithThread
 import com.qrf.app.data.db.SourceAccountEntity
@@ -451,8 +452,34 @@ class MessageRepositoryTest {
             ).also { sourceAccounts += it }
         }
 
+        override suspend fun updateSourceAccount(entity: SourceAccountEntity) {
+            val index = sourceAccounts.indexOfFirst { it.id == entity.id }
+            if (index >= 0) sourceAccounts[index] = entity
+        }
+
+        override fun observeSourceAccounts(): Flow<List<SourceAccountEntity>> =
+            flowOf(sourceAccounts.toList())
+
         override suspend fun getEnabledTriageRules(): List<TriageRuleEntity> =
             rules.filter { it.enabled }
+
+        override fun observeTriageRules(): Flow<List<TriageRuleEntity>> =
+            flowOf(rules.toList())
+
+        override suspend fun insertTriageRule(entity: TriageRuleEntity): Long {
+            val stored = entity.copy(id = if (entity.id == 0L) (rules.maxOfOrNull { it.id } ?: 0L) + 1L else entity.id)
+            rules += stored
+            return stored.id
+        }
+
+        override suspend fun updateTriageRule(entity: TriageRuleEntity) {
+            val index = rules.indexOfFirst { it.id == entity.id }
+            if (index >= 0) rules[index] = entity
+        }
+
+        override suspend fun deleteTriageRule(id: Long) {
+            rules.removeAll { it.id == id }
+        }
 
         override suspend fun getConversation(sourceAccountId: Long, threadKey: String): ConversationEntity? =
             conversations.firstOrNull { it.sourceAccountId == sourceAccountId && it.threadKey == threadKey }
@@ -479,6 +506,18 @@ class MessageRepositoryTest {
 
         override suspend fun getConversationById(id: Long): ConversationEntity? =
             conversations.firstOrNull { it.id == id }
+
+        override fun observeConversations(): Flow<List<ConversationSummary>> =
+            flowOf(emptyList())
+
+        override fun observeConversationSummary(id: Long): Flow<ConversationSummary?> =
+            flowOf(null)
+
+        override fun observeMessages(conversationId: Long): Flow<List<MessageEntity>> =
+            flowOf(messages.filter { it.conversationId == conversationId })
+
+        override fun observeDeletedWithThread(): Flow<List<MessageWithThread>> =
+            flowOf(emptyList())
 
         override suspend fun getRecentActiveMessages(conversationId: Long, limit: Int): List<MessageEntity> =
             messages
@@ -526,6 +565,23 @@ class MessageRepositoryTest {
             }
         }
 
+        override suspend fun updateConversationPinned(id: Long, pinned: Boolean) {
+            val index = conversations.indexOfFirst { it.id == id }
+            if (index >= 0) conversations[index] = conversations[index].copy(pinned = pinned)
+        }
+
+        override suspend fun updateConversationLane(id: Long, lane: Lane, laneOverridden: Boolean) {
+            val index = conversations.indexOfFirst { it.id == id }
+            if (index >= 0) {
+                conversations[index] = conversations[index].copy(lane = lane, laneOverridden = laneOverridden)
+            }
+        }
+
+        override suspend fun clearConversationUnread(id: Long) {
+            val index = conversations.indexOfFirst { it.id == id }
+            if (index >= 0) conversations[index] = conversations[index].copy(unreadCount = 0)
+        }
+
         override fun observeSearchFts(
             matchQuery: String,
             sourceAccountId: Long?,
@@ -549,6 +605,33 @@ class MessageRepositoryTest {
             prunedMessageCutoffs += cutoffMs
             return deletedMessagesReturn
         }
+
+        override suspend fun deleteMessagesBySourceAccount(sourceAccountId: Long): Int {
+            val convIds = conversations.filter { it.sourceAccountId == sourceAccountId }.map { it.id }.toSet()
+            val before = messages.size
+            messages.removeAll { it.conversationId in convIds }
+            return before - messages.size
+        }
+
+        override suspend fun deleteConversationsBySourceAccount(sourceAccountId: Long): Int {
+            val before = conversations.size
+            conversations.removeAll { it.sourceAccountId == sourceAccountId }
+            return before - conversations.size
+        }
+
+        override suspend fun deleteAllMessages(): Int {
+            val count = messages.size
+            messages.clear()
+            return count
+        }
+
+        override suspend fun deleteAllConversations(): Int {
+            val count = conversations.size
+            conversations.clear()
+            return count
+        }
+
+        override suspend fun deleteAllCallLogs(): Int = 0
 
         override suspend fun deleteCallLogsOlderThan(cutoffMs: Long): Int {
             prunedCallLogCutoffs += cutoffMs
