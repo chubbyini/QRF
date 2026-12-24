@@ -104,6 +104,58 @@ class TriageAndFocusEngineTest {
     }
 
     @Test
+    fun `app source rule matches account label case-insensitively`() {
+        val rules = listOf(
+            TriageRule(1L, Lane.WORK, MatchType.APP_SOURCE, "work slack", isVip = false, enabled = true, priority = 1)
+        )
+        val msg = ParsedMessage("t_label", "General", "Sam", "Hello", 1000L, false)
+
+        val slackResult = TriageRuleEngine.evaluate(slackAccount, msg, currentConversationLane = null, laneOverridden = false, rules = rules)
+        assertEquals(Lane.WORK, slackResult.conversationLane)
+        assertEquals(Lane.WORK, slackResult.messageLane)
+
+        val mainWaResult = TriageRuleEngine.evaluate(mainWhatsApp, msg, currentConversationLane = null, laneOverridden = false, rules = rules)
+        assertEquals(Lane.DEFAULT, mainWaResult.conversationLane)
+        assertEquals(Lane.DEFAULT, mainWaResult.messageLane)
+    }
+
+    @Test
+    fun `keyword rule uses word and phrase boundaries and matches punctuation-adjacent tokens`() {
+        val rules = listOf(
+            TriageRule(1L, Lane.URGENT, MatchType.KEYWORD, "down", isVip = true, enabled = true, priority = 10),
+            TriageRule(2L, Lane.URGENT, MatchType.KEYWORD, "call", isVip = true, enabled = true, priority = 10),
+            TriageRule(3L, Lane.WORK, MatchType.KEYWORD, "otp", isVip = false, enabled = true, priority = 5),
+            TriageRule(4L, Lane.URGENT, MatchType.KEYWORD, "failed", isVip = true, enabled = true, priority = 10),
+            TriageRule(5L, Lane.URGENT, MatchType.KEYWORD, "prod issue", isVip = true, enabled = true, priority = 10)
+        )
+
+        val downloadMsg = ParsedMessage("k1", "General", "Ada", "Please download the report", 1000L, false)
+        val downloadResult = TriageRuleEngine.evaluate(slackAccount, downloadMsg, currentConversationLane = null, laneOverridden = false, rules = rules)
+        assertEquals(Lane.DEFAULT, downloadResult.messageLane)
+        assertFalse(downloadResult.isVipAlert)
+
+        val basicallyMsg = ParsedMessage("k2", "General", "Ada", "Basically everything is fine", 1001L, false)
+        val basicallyResult = TriageRuleEngine.evaluate(slackAccount, basicallyMsg, currentConversationLane = null, laneOverridden = false, rules = rules)
+        assertEquals(Lane.DEFAULT, basicallyResult.messageLane)
+        assertFalse(basicallyResult.isVipAlert)
+
+        val otpMsg = ParsedMessage("k3", "Bank", "Bank", "OTP: 482910", 1002L, false)
+        val otpResult = TriageRuleEngine.evaluate(slackAccount, otpMsg, currentConversationLane = null, laneOverridden = false, rules = rules)
+        assertEquals(Lane.WORK, otpResult.messageLane)
+        assertFalse(otpResult.isVipAlert)
+
+        val failedMsg = ParsedMessage("k4", "Ops", "Ada", "Build failed.", 1003L, false)
+        val failedResult = TriageRuleEngine.evaluate(slackAccount, failedMsg, currentConversationLane = null, laneOverridden = false, rules = rules)
+        assertEquals(Lane.URGENT, failedResult.messageLane)
+        assertTrue(failedResult.isVipAlert)
+
+        val phraseMsg = ParsedMessage("k5", "Ops", "Ada", "There is a Prod Issue!", 1004L, false)
+        val phraseResult = TriageRuleEngine.evaluate(slackAccount, phraseMsg, currentConversationLane = null, laneOverridden = false, rules = rules)
+        assertEquals(Lane.URGENT, phraseResult.messageLane)
+        assertTrue(phraseResult.isVipAlert)
+    }
+
+    @Test
     fun `lane precedence follows URGENT over WORK over NOISE over DEFAULT and ignores disabled or blank rules`() {
         val rules = listOf(
             TriageRule(1L, Lane.URGENT, MatchType.KEYWORD, "ignored", isVip = true, enabled = false, priority = 100),

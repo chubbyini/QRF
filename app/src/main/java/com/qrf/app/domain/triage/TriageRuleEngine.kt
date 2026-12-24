@@ -74,8 +74,13 @@ object TriageRuleEngine {
                 message.sender.lowercase(Locale.ROOT).contains(needle) ||
                     message.threadTitle.lowercase(Locale.ROOT).contains(needle)
             }
-            MatchType.KEYWORD -> message.text.lowercase(Locale.ROOT).contains(needle)
+            MatchType.KEYWORD -> matchesKeyword(needle, message.text)
         }
+    }
+
+    private fun matchesKeyword(needle: String, text: String): Boolean {
+        val boundaryRegex = Regex("(?<![\\p{L}\\p{N}])${Regex.escape(needle)}(?![\\p{L}\\p{N}])")
+        return boundaryRegex.containsMatchIn(text.lowercase(Locale.ROOT))
     }
 
     private fun matchesAppSource(needle: String, account: SourceAccount): Boolean {
