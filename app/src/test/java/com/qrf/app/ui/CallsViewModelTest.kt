@@ -369,6 +369,46 @@ class CallsViewModelTest {
             assertEquals("+2348012345678", persistence.entries.single().normalizedNumber)
         }
 
+    @Test
+    fun `exposes effectiveCountryCode and allows setting or clearing manual override`() =
+        runTest(testDispatcher) {
+            val isoRepo = CallRepository(
+                persistence = persistence,
+                preferences = preferences,
+                simCountryIsoProvider = { "gb" },
+                clockMs = { nowMs }
+            )
+            val viewModel = CallsViewModel(
+                repository = isoRepo,
+                preferences = preferences,
+                scope = backgroundScope
+            )
+            runCurrent()
+
+            assertEquals("", viewModel.uiState.value.configuredCountryCode)
+            assertEquals("+44", viewModel.uiState.value.effectiveCountryCode)
+
+            assertFalse(viewModel.setDefaultCountryCode("44"))
+            assertEquals("", viewModel.uiState.value.configuredCountryCode)
+
+            assertTrue(viewModel.setDefaultCountryCode(" +234 "))
+            runCurrent()
+            assertEquals("+234", preferences.defaultCountryCode)
+            assertEquals("+234", viewModel.uiState.value.configuredCountryCode)
+            assertEquals("+234", viewModel.uiState.value.effectiveCountryCode)
+
+            // Adding a local number uses the effective country code
+            viewModel.addCallEntry("0801 234 5678", "Ada", CallListType.ALLOW)
+            runCurrent()
+            assertEquals("+2348012345678", persistence.entries.last().normalizedNumber)
+
+            // Clearing reverts to SIM auto-detection (+44)
+            assertTrue(viewModel.setDefaultCountryCode(""))
+            runCurrent()
+            assertEquals("", preferences.defaultCountryCode)
+            assertEquals("+44", viewModel.uiState.value.effectiveCountryCode)
+        }
+
     private class InMemoryKeyValueStore : KeyValueStore {
         private val data = mutableMapOf<String, String>()
         override fun getString(key: String): String? = data[key]

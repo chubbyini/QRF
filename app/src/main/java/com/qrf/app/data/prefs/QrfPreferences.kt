@@ -3,6 +3,7 @@ package com.qrf.app.data.prefs
 import android.content.Context
 import android.content.SharedPreferences
 import com.qrf.app.data.security.KeystoreKeyManager
+import com.qrf.app.domain.calls.CountryCodeResolver
 import com.qrf.app.domain.model.AutoSmsConfig
 import com.qrf.app.domain.model.CallMode
 import com.qrf.app.domain.model.FocusMode
@@ -56,7 +57,8 @@ data class QrfSettings(
     val edgePanelOnRight: Boolean = true,
     val edgePanelVerticalFraction: Float = QrfPreferences.DEFAULT_EDGE_PANEL_VERTICAL_FRACTION,
     val whatsappCallScreeningEnabled: Boolean = false,
-    val whatsappCallDeclineByDefault: Boolean = false
+    val whatsappCallDeclineByDefault: Boolean = false,
+    val defaultCountryCode: String = ""
 )
 
 /**
@@ -212,6 +214,18 @@ class QrfPreferences internal constructor(
             it.copy(whatsappCallDeclineByDefault = value)
         }
 
+    var defaultCountryCode: String
+        get() = _settings.value.defaultCountryCode
+        set(value) {
+            val normalized = CountryCodeResolver.normalizeOverrideInput(value)
+            require(normalized != null) {
+                "defaultCountryCode must be blank (auto) or + followed by 1-3 digits, got: $value"
+            }
+            updateSettings(mapOf(KEY_DEFAULT_COUNTRY_CODE to normalized)) {
+                it.copy(defaultCountryCode = normalized)
+            }
+        }
+
     fun replaceSettings(next: QrfSettings) {
         require(next.retentionDays >= 1) { "retentionDays must be at least 1" }
         require(next.repeatCallerConfig.thresholdCalls >= 1) { "thresholdCalls must be at least 1" }
@@ -220,12 +234,19 @@ class QrfPreferences internal constructor(
         require(isValidSitrepTime(next.sitrepTime)) {
             "sitrepTime must use 24-hour HH:mm format, got: ${next.sitrepTime}"
         }
+        val normalizedCountryCode = CountryCodeResolver.normalizeOverrideInput(next.defaultCountryCode)
+        require(normalizedCountryCode != null) {
+            "defaultCountryCode must be blank (auto) or + followed by 1-3 digits, got: ${next.defaultCountryCode}"
+        }
         val clampedFraction = if (next.edgePanelVerticalFraction.isFinite()) {
             next.edgePanelVerticalFraction.coerceIn(0f, 1f)
         } else {
             DEFAULT_EDGE_PANEL_VERTICAL_FRACTION
         }
-        val normalized = next.copy(edgePanelVerticalFraction = clampedFraction)
+        val normalized = next.copy(
+            edgePanelVerticalFraction = clampedFraction,
+            defaultCountryCode = normalizedCountryCode
+        )
         updateSettings(
             mapOf(
                 KEY_FOCUS_MODE to normalized.focusMode.name,
@@ -248,7 +269,8 @@ class QrfPreferences internal constructor(
                 KEY_EDGE_PANEL_ON_RIGHT to normalized.edgePanelOnRight.toString(),
                 KEY_EDGE_PANEL_VERTICAL_FRACTION to normalized.edgePanelVerticalFraction.toString(),
                 KEY_WHATSAPP_CALL_SCREENING_ENABLED to normalized.whatsappCallScreeningEnabled.toString(),
-                KEY_WHATSAPP_CALL_DECLINE_BY_DEFAULT to normalized.whatsappCallDeclineByDefault.toString()
+                KEY_WHATSAPP_CALL_DECLINE_BY_DEFAULT to normalized.whatsappCallDeclineByDefault.toString(),
+                KEY_DEFAULT_COUNTRY_CODE to normalized.defaultCountryCode
             )
         ) { normalized }
     }
@@ -282,7 +304,10 @@ class QrfPreferences internal constructor(
                 DEFAULT_EDGE_PANEL_VERTICAL_FRACTION
             ).coerceIn(0f, 1f),
             whatsappCallScreeningEnabled = readBoolean(KEY_WHATSAPP_CALL_SCREENING_ENABLED, false),
-            whatsappCallDeclineByDefault = readBoolean(KEY_WHATSAPP_CALL_DECLINE_BY_DEFAULT, false)
+            whatsappCallDeclineByDefault = readBoolean(KEY_WHATSAPP_CALL_DECLINE_BY_DEFAULT, false),
+            defaultCountryCode = readString(KEY_DEFAULT_COUNTRY_CODE)
+                ?.let(CountryCodeResolver::normalizeOverrideInput)
+                ?: ""
         )
     }
 
@@ -353,5 +378,6 @@ class QrfPreferences internal constructor(
         private const val KEY_EDGE_PANEL_VERTICAL_FRACTION = "edge_panel_vertical_fraction"
         private const val KEY_WHATSAPP_CALL_SCREENING_ENABLED = "whatsapp_call_screening_enabled"
         private const val KEY_WHATSAPP_CALL_DECLINE_BY_DEFAULT = "whatsapp_call_decline_by_default"
+        private const val KEY_DEFAULT_COUNTRY_CODE = "default_country_code"
     }
 }

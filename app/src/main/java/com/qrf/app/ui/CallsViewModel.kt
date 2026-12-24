@@ -4,6 +4,7 @@ import com.qrf.app.data.db.CallEntryEntity
 import com.qrf.app.data.db.CallLogEntity
 import com.qrf.app.data.prefs.QrfPreferences
 import com.qrf.app.data.repo.CallRepository
+import com.qrf.app.domain.calls.CountryCodeResolver
 import com.qrf.app.domain.calls.PhoneNormalizer
 import com.qrf.app.domain.model.AutoSmsConfig
 import com.qrf.app.domain.model.CallListType
@@ -30,7 +31,9 @@ data class CallsUiState(
     ),
     val allowEntries: List<CallEntryEntity> = emptyList(),
     val blockEntries: List<CallEntryEntity> = emptyList(),
-    val callLog: List<CallLogEntity> = emptyList()
+    val callLog: List<CallLogEntity> = emptyList(),
+    val configuredCountryCode: String = "",
+    val effectiveCountryCode: String = CountryCodeResolver.DEFAULT_DIAL_CODE
 )
 
 sealed interface AddCallEntryResult {
@@ -83,7 +86,9 @@ class CallsViewModel(
             blockEntries = entries.filter { it.listType == CallListType.BLOCK },
             callLog = logs.sortedWith(
                 compareByDescending<CallLogEntity> { it.calledAt }.thenByDescending { it.id }
-            )
+            ),
+            configuredCountryCode = settings.defaultCountryCode,
+            effectiveCountryCode = repository.resolveEffectiveCountryCode(settings.defaultCountryCode)
         )
     }.stateIn(
         scope = scope,
@@ -95,7 +100,9 @@ class CallsViewModel(
             whatsappCallScreeningEnabled = preferences.settings.value.whatsappCallScreeningEnabled,
             whatsappCallDeclineByDefault = preferences.settings.value.whatsappCallDeclineByDefault,
             repeatConfig = preferences.settings.value.repeatCallerConfig,
-            autoSmsConfig = preferences.settings.value.autoSmsConfig
+            autoSmsConfig = preferences.settings.value.autoSmsConfig,
+            configuredCountryCode = preferences.settings.value.defaultCountryCode,
+            effectiveCountryCode = repository.resolveEffectiveCountryCode(preferences.settings.value.defaultCountryCode)
         )
     )
 
@@ -117,6 +124,12 @@ class CallsViewModel(
 
     fun setWhatsappCallDeclineByDefault(decline: Boolean) {
         preferences.whatsappCallDeclineByDefault = decline
+    }
+
+    fun setDefaultCountryCode(raw: String): Boolean {
+        val normalized = CountryCodeResolver.normalizeOverrideInput(raw) ?: return false
+        preferences.defaultCountryCode = normalized
+        return true
     }
 
     fun updateRepeatConfig(
@@ -172,7 +185,8 @@ class CallsViewModel(
         rejectInsteadOfSilence: Boolean = false,
         onResult: (AddCallEntryResult) -> Unit = {}
     ) {
-        val normalized = PhoneNormalizer.normalize(rawNumber)
+        val defaultCountryCode = repository.resolveEffectiveCountryCode()
+        val normalized = PhoneNormalizer.normalize(rawNumber, defaultCountryCode)
         if (normalized == null) {
             onResult(AddCallEntryResult.InvalidNumber)
             return

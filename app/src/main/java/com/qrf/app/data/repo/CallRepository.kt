@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.ContactsContract
+import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
 import com.qrf.app.data.db.CallDao
 import com.qrf.app.data.db.CallEntryEntity
@@ -12,6 +13,7 @@ import com.qrf.app.data.db.CallLogEntity
 import com.qrf.app.data.prefs.QrfPreferences
 import com.qrf.app.domain.calls.CallRuleEntry
 import com.qrf.app.domain.calls.CallScreener
+import com.qrf.app.domain.calls.CountryCodeResolver
 import com.qrf.app.domain.calls.DetectedWhatsAppCall
 import com.qrf.app.domain.calls.PhoneNormalizer
 import com.qrf.app.domain.calls.ScreenResult
@@ -95,7 +97,10 @@ class CallRepository internal constructor(
     private val preferences: QrfPreferences,
     private val contactLookup: (String) -> String? = { null },
     private val contactNameExists: (String) -> Boolean = { false },
-    private val clockMs: () -> Long = System::currentTimeMillis
+    private val clockMs: () -> Long = System::currentTimeMillis,
+    private val simCountryIsoProvider: () -> String? = { null },
+    private val networkCountryIsoProvider: () -> String? = { null },
+    private val localeCountryIsoProvider: () -> String? = { null }
 ) {
     constructor(
         callDao: CallDao,
@@ -105,7 +110,10 @@ class CallRepository internal constructor(
         persistence = RoomCallPersistence(callDao),
         preferences = preferences,
         contactLookup = { rawNumber -> lookupContactDisplayName(appContext.applicationContext, rawNumber) },
-        contactNameExists = { displayName -> hasContactWithDisplayName(appContext.applicationContext, displayName) }
+        contactNameExists = { displayName -> hasContactWithDisplayName(appContext.applicationContext, displayName) },
+        simCountryIsoProvider = { readTelephonyCountryIso(appContext.applicationContext, useSim = true) },
+        networkCountryIsoProvider = { readTelephonyCountryIso(appContext.applicationContext, useSim = false) },
+        localeCountryIsoProvider = { Locale.getDefault().country }
     )
 
     private data class PendingCall(val token: Long, val timestampMs: Long)
@@ -121,6 +129,15 @@ class CallRepository internal constructor(
     private val inFlightAutoSms = HashMap<String, MutableList<AutoSmsSlot>>()
     private val lastSentAtCache = HashMap<String, Long>()
 
+    fun resolveEffectiveCountryCode(
+        configuredOverride: String? = preferences.settings.value.defaultCountryCode
+    ): String = CountryCodeResolver.resolveDialCode(
+        configuredOverride = configuredOverride,
+        simCountryIso = runCatching { simCountryIsoProvider() }.getOrNull(),
+        networkCountryIso = runCatching { networkCountryIsoProvider() }.getOrNull(),
+        localeCountryIso = runCatching { localeCountryIsoProvider() }.getOrNull()
+    )
+
     fun observeEntries(): Flow<List<CallEntryEntity>> = persistence.observeEntries()
 
     fun observeCallLog(): Flow<List<CallLogEntity>> = persistence.observeCallLog()
@@ -131,12 +148,13 @@ class CallRepository internal constructor(
 
     private suspend fun refreshSnapshotLocked(): CallScreeningSnapshot {
         val entries = persistence.getAllEntries()
+        val defaultCountryCode = resolveEffectiveCountryCode()
         val allow = LinkedHashSet<String>()
         val block = LinkedHashMap<String, Boolean>()
         val allowRules = ArrayList<CallRuleEntry>()
         val blockRules = ArrayList<CallRuleEntry>()
         for (entry in entries) {
-            val normalized = PhoneNormalizer.normalize(entry.normalizedNumber) ?: continue
+            val normalized = PhoneNormalizer.normalize(entry.normalizedNumber, defaultCountryCode) ?: continue
             val ruleEntry = CallRuleEntry(
                 normalizedNumber = normalized,
                 displayName = entry.displayName,
@@ -169,7 +187,8 @@ class CallRepository internal constructor(
         listType: CallListType,
         rejectInsteadOfSilence: Boolean = false
     ): Long? {
-        val normalized = PhoneNormalizer.normalize(rawNumber) ?: return null
+        val defaultCountryCode = resolveEffectiveCountryCode()
+        val normalized = PhoneNormalizer.normalize(rawNumber, defaultCountryCode) ?: return null
         val rowId = snapshotMutex.withLock {
             val inserted = persistence.insertEntryIgnore(
                 CallEntryEntity(
@@ -199,7 +218,8 @@ class CallRepository internal constructor(
     ): CallScreenOutcome {
         val settings = preferences.settings.value
         val snapshot = cachedSnapshot ?: refreshSnapshot()
-        val normalized = PhoneNormalizer.normalize(rawNumber)
+        val defaultCountryCode = resolveEffectiveCountryCode(settings.defaultCountryCode)
+        val normalized = PhoneNormalizer.normalize(rawNumber, defaultCountryCode)
 
         // Only pay Contacts IPC on the hot screening path when saved contacts affect the decision.
         // Keep it outside callStateMutex so IPC latency never blocks unrelated concurrent calls.
@@ -240,6 +260,7 @@ class CallRepository internal constructor(
                 lastAutoSmsSentAtMs = lastAutoSmsEffective,
                 repeatConfig = settings.repeatCallerConfig,
                 autoSmsConfig = settings.autoSmsConfig,
+                defaultCountryCode = defaultCountryCode,
                 defaultRejectInsteadOfSilence = settings.rejectInsteadOfSilenceDefault
             )
 
@@ -305,6 +326,7 @@ class CallRepository internal constructor(
     ): CallDecision {
         val settings = preferences.settings.value
         val snapshot = cachedSnapshot ?: refreshSnapshot()
+        val defaultCountryCode = resolveEffectiveCountryCode(settings.defaultCountryCode)
         val isSavedContact = if (settings.allowAllSavedContacts) {
             if (call.normalizedPhone != null) {
                 runCatching { contactLookup(call.normalizedPhone) != null }.getOrDefault(false)
@@ -334,7 +356,8 @@ class CallRepository internal constructor(
                 allowAllSavedContacts = settings.allowAllSavedContacts,
                 recentNonBlockedCallTimestampsMs = recentTimestamps,
                 repeatConfig = settings.repeatCallerConfig,
-                declineByDefault = settings.whatsappCallDeclineByDefault
+                declineByDefault = settings.whatsappCallDeclineByDefault,
+                defaultCountryCode = defaultCountryCode
             )
 
             persistence.insertLog(
@@ -356,7 +379,7 @@ class CallRepository internal constructor(
         rawNumber: String?,
         calledAtMs: Long = clockMs()
     ): Long {
-        val normalized = PhoneNormalizer.normalize(rawNumber)
+        val normalized = PhoneNormalizer.normalize(rawNumber, resolveEffectiveCountryCode())
         val contactName = if (normalized != null && !rawNumber.isNullOrBlank()) {
             runCatching { contactLookup(rawNumber) }.getOrNull()
         } else {
@@ -429,6 +452,12 @@ class CallRepository internal constructor(
 
     companion object {
         private const val MILLIS_PER_MINUTE = 60_000L
+
+        internal fun readTelephonyCountryIso(context: Context, useSim: Boolean): String? = runCatching {
+            val tm = context.getSystemService(TelephonyManager::class.java) ?: return@runCatching null
+            val iso = if (useSim) tm.simCountryIso else tm.networkCountryIso
+            iso?.takeIf { it.isNotBlank() }
+        }.getOrNull()
 
         internal fun lookupContactDisplayName(context: Context, rawNumber: String): String? {
             if (rawNumber.isBlank()) return null

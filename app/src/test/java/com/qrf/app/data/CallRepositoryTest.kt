@@ -299,6 +299,39 @@ class CallRepositoryTest {
             assertEquals("WA Dual", persistence.logs.last().rawNumber)
         }
 
+    @Test
+    fun `addEntry and screenCall use resolved SIM, network, and manual override country code`() = runTest {
+        var simIso: String? = "gb"
+        var networkIso: String? = "us"
+        val isoRepo = CallRepository(
+            persistence = persistence,
+            preferences = preferences,
+            simCountryIsoProvider = { simIso },
+            networkCountryIsoProvider = { networkIso },
+            clockMs = { nowMs }
+        )
+
+        // SIM ISO "gb" resolves +44
+        assertEquals("+44", isoRepo.resolveEffectiveCountryCode())
+        val ukId = isoRepo.addEntry("07700 900123", "UK Contact", CallListType.ALLOW)
+        assertNotNull(ukId)
+        assertEquals("+447700900123", persistence.entries.last().normalizedNumber)
+
+        val ukOutcome = isoRepo.screenCall("07700 900123", nowMs)
+        assertEquals("+447700900123", ukOutcome.normalizedNumber)
+        assertEquals(CallDecision.ALLOWED_ALLOWLIST, ukOutcome.result.decision)
+
+        // Empty SIM falls back to network ISO "us" (+1)
+        simIso = ""
+        assertEquals("+1", isoRepo.resolveEffectiveCountryCode())
+
+        // Manual override (+233) overrides SIM/network
+        preferences.defaultCountryCode = "+233"
+        assertEquals("+233", isoRepo.resolveEffectiveCountryCode())
+        val ghOutcome = isoRepo.screenCall("0244 123 456", nowMs)
+        assertEquals("+233244123456", ghOutcome.normalizedNumber)
+    }
+
     private class FakeCallPersistence : CallPersistence {
         private var nextEntryId = 1L
         private var nextLogId = 1L

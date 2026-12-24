@@ -10,6 +10,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -55,6 +57,7 @@ import com.qrf.app.data.db.MessageEntity
 import com.qrf.app.data.repo.MessageRepository
 import com.qrf.app.data.worker.SnoozeWorker
 import com.qrf.app.domain.model.Lane
+import com.qrf.app.domain.triage.MediaPlaceholderDetector
 import com.qrf.app.ui.components.EmptyStateCard
 import com.qrf.app.ui.components.LaneBadge
 import com.qrf.app.ui.components.QrfCard
@@ -426,6 +429,7 @@ fun ThreadScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MessageBubbleCard(
     message: MessageEntity,
@@ -433,6 +437,7 @@ private fun MessageBubbleCard(
     onCopyOtp: (String) -> Unit
 ) {
     val isDeleted = message.deletedAt != null
+    val mediaTags = remember(message.text) { MediaPlaceholderDetector.detect(message.text) }
     val borderColor = when {
         isDeleted -> QrfColors.AccentDanger.copy(alpha = 0.55f)
         message.messageLane == Lane.URGENT -> QrfColors.AccentDanger.copy(alpha = 0.4f)
@@ -480,6 +485,23 @@ private fun MessageBubbleCard(
                 style = MaterialTheme.typography.bodyLarge,
                 color = QrfColors.TextPrimary
             )
+        }
+
+        if (mediaTags.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                mediaTags.forEach { tag ->
+                    StatusPill(
+                        text = tag.label,
+                        textColor = QrfColors.TextSecondary,
+                        backgroundColor = QrfColors.SurfaceElevated,
+                        borderColor = QrfColors.Border
+                    )
+                }
+            }
         }
 
         if (isDeleted) {
