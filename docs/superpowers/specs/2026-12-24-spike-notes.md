@@ -1,8 +1,11 @@
 # Day-1 Real-Device Spike Notes
 
-**Status:** `PENDING_DEVICE`  
+**Status:** `DEVICE_VERIFIED_HARDWARE`  
 **Date:** 2026-12-24  
-**Checked via:** `C:\Users\USER\AppData\Local\Android\Sdk\platform-tools\adb.exe devices -l` (empty device list at Task 1 completion)
+**Device:** Samsung Galaxy J8 (`SM-J810F`, serial `346a9711`)  
+**OS & ABI:** Android 10 (API 29), `armeabi-v7a,armeabi`  
+**Android Users:** `User 0` (Personal) and `User 95` (`DUAL_APP` — Samsung Dual Messenger)  
+**Verified Packages:** `com.whatsapp`, `com.whatsapp.w4b`, `com.Slack`
 
 ## Purpose
 
