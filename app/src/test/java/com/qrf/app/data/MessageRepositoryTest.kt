@@ -1,0 +1,400 @@
+package com.qrf.app.data
+
+import com.qrf.app.data.db.ConversationEntity
+import com.qrf.app.data.db.MessageEntity
+import com.qrf.app.data.db.MessageWithThread
+import com.qrf.app.data.db.SourceAccountEntity
+import com.qrf.app.data.db.TriageRuleEntity
+import com.qrf.app.data.prefs.KeyValueStore
+import com.qrf.app.data.prefs.PreferenceCipher
+import com.qrf.app.data.prefs.QrfPreferences
+import com.qrf.app.data.repo.MessagePersistence
+import com.qrf.app.data.repo.MessageRepository
+import com.qrf.app.domain.model.FocusMode
+import com.qrf.app.domain.model.Lane
+import com.qrf.app.domain.model.MatchType
+import com.qrf.app.domain.parser.NotificationInput
+import com.qrf.app.domain.parser.StyleMessage
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+class MessageRepositoryTest {
+
+    private lateinit var persistence: FakeMessagePersistence
+    private lateinit var preferences: QrfPreferences
+    private lateinit var repository: MessageRepository
+    private var currentTimeMs = 1_700_000_010_000L
+
+    @Before
+    fun setUp() {
+        persistence = FakeMessagePersistence()
+        preferences = QrfPreferences(
+            store = InMemoryKeyValueStore(),
+            cipher = IdentityCipher()
+        )
+        repository = MessageRepository(
+            persistence = persistence,
+            preferences = preferences,
+            clockMs = { currentTimeMs }
+        )
+    }
+
+    @Test
+    fun `main and dual whatsapp create isolated accounts and conversations and extract otp`() = runTest {
+        val mainOutcome = repository.ingestNotification(
+            NotificationInput(
+                packageName = "com.whatsapp",
+                profileId = 0,
+                postTime = 1_700_000_000_100L,
+                isGroupSummary = false,
+                title = "Bank",
+                text = "Your verification code is 482910. Do not share.",
+                conversationTitle = null,
+                messages = emptyList(),
+                extras = mapOf("threadKey" to "bank")
+            )
+        )
+        val dualOutcome = repository.ingestNotification(
+            NotificationInput(
+                packageName = "com.whatsapp",
+                profileId = 95,
+                postTime = 1_700_000_000_200L,
+                isGroupSummary = false,
+                title = "Bank",
+                text = "Hello from dual",
+                conversationTitle = null,
+                messages = emptyList(),
+                extras = mapOf("threadKey" to "bank")
+            )
+        )
+
+        assertFalse(mainOutcome.skipped)
+        assertFalse(dualOutcome.skipped)
+        assertEquals(1, mainOutcome.insertedCount)
+        assertEquals(1, dualOutcome.insertedCount)
+        assertNotEquals(mainOutcome.sourceAccountId, dualOutcome.sourceAccountId)
+        assertEquals(2, persistence.conversations.size)
+        assertEquals("WA", persistence.sourceAccounts.first { it.profileId == 0 }.badge)
+        assertEquals("WA Dual", persistence.sourceAccounts.first { it.profileId == 95 }.badge)
+        assertEquals("482910", persistence.messages.first { it.text.contains("482910") }.detectedOtp)
+    }
+
+    @Test
+    fun `duplicate notification is ignored for counts and vip alerts but retains thread keys and cancel decision`() = runTest {
+        persistence.rules += TriageRuleEntity(
+            id = 1L,
+            lane = Lane.URGENT,
+            matchType = MatchType.KEYWORD,
+            pattern = "outage",
+            isVip = true,
+            enabled = true,
+            priority = 10
+        )
+        preferences.dismissOriginalsGlobal = true
+        val input = NotificationInput(
+            packageName = "com.Slack",
+            profileId = 0,
+            postTime = 1_700_000_005_000L,
+            isGroupSummary = false,
+            title = "Ada",
+            text = "Prod outage right now",
+            conversationTitle = "Ops",
+            messages = emptyList(),
+            extras = mapOf("threadKey" to "ops")
+        )
+
+        val first = repository.ingestNotification(input)
+        val duplicate = repository.ingestNotification(input)
+
+        assertEquals(1, first.insertedCount)
+        assertTrue(first.postQrfVipAlert)
+        assertTrue(first.cancelOriginalOsNotification)
+
+        assertEquals(0, duplicate.insertedCount)
+        assertEquals(1, duplicate.duplicateCount)
+        assertFalse(duplicate.postQrfVipAlert)
+        assertEquals(setOf("ops"), duplicate.threadKeys)
+        assertTrue(duplicate.cancelOriginalOsNotification)
+        assertEquals(1, persistence.conversations.single().unreadCount)
+    }
+
+    @Test
+    fun `group summary and disabled source account are skipped without cancelling or inserting`() = runTest {
+        val summaryOutcome = repository.ingestNotification(
+            NotificationInput(
+                packageName = "com.whatsapp",
+                profileId = 0,
+                postTime = 1_000L,
+                isGroupSummary = true,
+                title = "3 messages",
+                text = "3 new messages",
+                conversationTitle = null,
+                messages = emptyList(),
+                extras = emptyMap()
+            )
+        )
+        assertTrue(summaryOutcome.skipped)
+        assertFalse(summaryOutcome.cancelOriginalOsNotification)
+        assertTrue(persistence.sourceAccounts.isEmpty())
+
+        persistence.sourceAccounts += SourceAccountEntity(
+            id = 10L,
+            packageName = "com.example.muted",
+            profileId = 0,
+            label = "Muted",
+            badge = "Muted",
+            captureEnabled = false
+        )
+        preferences.dismissOriginalsGlobal = true
+        val disabledOutcome = repository.ingestNotification(
+            NotificationInput(
+                packageName = "com.example.muted",
+                profileId = 0,
+                postTime = 2_000L,
+                isGroupSummary = false,
+                title = "Promo",
+                text = "Sale today",
+                conversationTitle = null,
+                messages = emptyList(),
+                extras = emptyMap()
+            )
+        )
+        assertTrue(disabledOutcome.skipped)
+        assertEquals(10L, disabledOutcome.sourceAccountId)
+        assertFalse(disabledOutcome.cancelOriginalOsNotification)
+        assertTrue(persistence.messages.isEmpty())
+    }
+
+    @Test
+    fun `urgent keyword inside work conversation fires vip without re-filing thread and mixed batch stays visible`() = runTest {
+        persistence.rules += listOf(
+            TriageRuleEntity(1L, Lane.WORK, MatchType.APP_SOURCE, "com.Slack", isVip = false, enabled = true, priority = 1),
+            TriageRuleEntity(2L, Lane.URGENT, MatchType.KEYWORD, "failed", isVip = true, enabled = true, priority = 10)
+        )
+        preferences.focusMode = FocusMode.URGENT_ONLY
+        preferences.appLockEnabled = true
+
+        val outcome = repository.ingestNotification(
+            NotificationInput(
+                packageName = "com.Slack",
+                profileId = 0,
+                postTime = 1_700_000_008_000L,
+                isGroupSummary = false,
+                title = "Ops",
+                text = null,
+                conversationTitle = "Ops",
+                messages = listOf(
+                    StyleMessage("Ada", "Morning standup", 1_700_000_006_000L),
+                    StyleMessage("Ben", "Deploy failed on prod", 1_700_000_007_000L)
+                ),
+                extras = mapOf("threadKey" to "ops")
+            )
+        )
+
+        assertEquals(2, outcome.insertedCount)
+        assertTrue(outcome.postQrfVipAlert)
+        assertTrue(outcome.redactLockscreen)
+        assertFalse(outcome.cancelOriginalOsNotification)
+        assertEquals(Lane.WORK, persistence.conversations.single().lane)
+        assertEquals(Lane.WORK, persistence.messages[0].messageLane)
+        assertEquals(Lane.URGENT, persistence.messages[1].messageLane)
+    }
+
+    @Test
+    fun `searchMessages routes blank, punctuation-only, and sanitized fts queries accurately`() = runTest {
+        repository.searchMessages("   ", sourceAccountId = 2L, lane = Lane.WORK, deletedOnly = true).first()
+        assertEquals(1, persistence.filteredCalls)
+        assertEquals(0, persistence.ftsQueries.size)
+
+        val punctuationResult = repository.searchMessages(" *-\" ", deletedOnly = false).first()
+        assertTrue(punctuationResult.isEmpty())
+        assertEquals(1, persistence.filteredCalls)
+        assertEquals(0, persistence.ftsQueries.size)
+
+        repository.searchMessages("OTP: 482\"", sourceAccountId = null, lane = Lane.URGENT, deletedOnly = false).first()
+        assertEquals(listOf("\"OTP\" \"482\""), persistence.ftsQueries)
+    }
+
+    @Test
+    fun `pruneOlderThan deletes both messages and call logs in one transaction`() = runTest {
+        persistence.deletedMessagesReturn = 3
+        persistence.deletedCallLogsReturn = 2
+
+        val total = repository.pruneOlderThan(cutoffMs = 500_000L)
+
+        assertEquals(5, total)
+        assertEquals(listOf(500_000L), persistence.prunedMessageCutoffs)
+        assertEquals(listOf(500_000L), persistence.prunedCallLogCutoffs)
+        assertEquals(1, persistence.transactionCount)
+    }
+
+    @Test
+    fun `clearExpiredSnoozes delegates to persistence`() = runTest {
+        persistence.clearedSnoozesReturn = 4
+        assertEquals(4, repository.clearExpiredSnoozes(nowMs = 999L))
+        assertEquals(listOf(999L), persistence.clearedSnoozeTimes)
+    }
+
+    private class InMemoryKeyValueStore : KeyValueStore {
+        private val data = mutableMapOf<String, String>()
+        override fun getString(key: String): String? = data[key]
+        override fun writeAll(updates: Map<String, String?>) {
+            for ((k, v) in updates) {
+                if (v == null) data.remove(k) else data[k] = v
+            }
+        }
+    }
+
+    private class IdentityCipher : PreferenceCipher {
+        override fun encryptString(value: String): String = value
+        override fun decryptString(encoded: String): String = encoded
+    }
+
+    private class FakeMessagePersistence : MessagePersistence {
+        var nextAccountId = 1L
+        var nextConversationId = 1L
+        var nextMessageId = 1L
+        var transactionCount = 0
+        var filteredCalls = 0
+        var deletedMessagesReturn = 0
+        var deletedCallLogsReturn = 0
+        var clearedSnoozesReturn = 0
+
+        val sourceAccounts = mutableListOf<SourceAccountEntity>()
+        val conversations = mutableListOf<ConversationEntity>()
+        val messages = mutableListOf<MessageEntity>()
+        val rules = mutableListOf<TriageRuleEntity>()
+        val ftsQueries = mutableListOf<String>()
+        val prunedMessageCutoffs = mutableListOf<Long>()
+        val prunedCallLogCutoffs = mutableListOf<Long>()
+        val clearedSnoozeTimes = mutableListOf<Long>()
+
+        override suspend fun <T> inTransaction(block: suspend () -> T): T {
+            transactionCount++
+            return block()
+        }
+
+        override suspend fun getSourceAccount(packageName: String, profileId: Int): SourceAccountEntity? =
+            sourceAccounts.firstOrNull { it.packageName == packageName && it.profileId == profileId }
+
+        override suspend fun upsertSourceAccountAndGet(
+            packageName: String,
+            profileId: Int,
+            label: String,
+            badge: String
+        ): SourceAccountEntity {
+            getSourceAccount(packageName, profileId)?.let { return it }
+            return SourceAccountEntity(
+                id = nextAccountId++,
+                packageName = packageName,
+                profileId = profileId,
+                label = label,
+                badge = badge
+            ).also { sourceAccounts += it }
+        }
+
+        override suspend fun getEnabledTriageRules(): List<TriageRuleEntity> =
+            rules.filter { it.enabled }
+
+        override suspend fun getConversation(sourceAccountId: Long, threadKey: String): ConversationEntity? =
+            conversations.firstOrNull { it.sourceAccountId == sourceAccountId && it.threadKey == threadKey }
+
+        override suspend fun upsertConversationAndReturnId(
+            sourceAccountId: Long,
+            threadKey: String,
+            title: String,
+            lane: Lane,
+            lastMessageAt: Long
+        ): Long {
+            getConversation(sourceAccountId, threadKey)?.let { return it.id }
+            val created = ConversationEntity(
+                id = nextConversationId++,
+                sourceAccountId = sourceAccountId,
+                threadKey = threadKey,
+                title = title,
+                lane = lane,
+                lastMessageAt = lastMessageAt
+            )
+            conversations += created
+            return created.id
+        }
+
+        override suspend fun getConversationById(id: Long): ConversationEntity? =
+            conversations.firstOrNull { it.id == id }
+
+        override suspend fun insertMessageIgnore(entity: MessageEntity): Long {
+            if (messages.any { it.fingerprint == entity.fingerprint }) return -1L
+            val stored = entity.copy(id = nextMessageId++)
+            messages += stored
+            return stored.id
+        }
+
+        override suspend fun updateConversationAfterMessage(
+            id: Long,
+            title: String,
+            lane: Lane,
+            lastMessageAt: Long,
+            incrementUnread: Int
+        ) {
+            val index = conversations.indexOfFirst { it.id == id }
+            if (index >= 0) {
+                val existing = conversations[index]
+                conversations[index] = existing.copy(
+                    title = title,
+                    lane = lane,
+                    lastMessageAt = lastMessageAt,
+                    unreadCount = existing.unreadCount + incrementUnread
+                )
+            }
+        }
+
+        override fun observeSearchFts(
+            matchQuery: String,
+            sourceAccountId: Long?,
+            lane: Lane?,
+            deletedOnly: Boolean
+        ): Flow<List<MessageWithThread>> {
+            ftsQueries += matchQuery
+            return flowOf(emptyList())
+        }
+
+        override fun observeFiltered(
+            sourceAccountId: Long?,
+            lane: Lane?,
+            deletedOnly: Boolean
+        ): Flow<List<MessageWithThread>> {
+            filteredCalls++
+            return flowOf(emptyList())
+        }
+
+        override suspend fun deleteMessagesOlderThan(cutoffMs: Long): Int {
+            prunedMessageCutoffs += cutoffMs
+            return deletedMessagesReturn
+        }
+
+        override suspend fun deleteCallLogsOlderThan(cutoffMs: Long): Int {
+            prunedCallLogCutoffs += cutoffMs
+            return deletedCallLogsReturn
+        }
+
+        override suspend fun updateConversationSnooze(id: Long, snoozedUntil: Long?) {
+            val index = conversations.indexOfFirst { it.id == id }
+            if (index >= 0) {
+                conversations[index] = conversations[index].copy(snoozedUntil = snoozedUntil)
+            }
+        }
+
+        override suspend fun clearExpiredSnoozes(nowMs: Long): Int {
+            clearedSnoozeTimes += nowMs
+            return clearedSnoozesReturn
+        }
+    }
+}

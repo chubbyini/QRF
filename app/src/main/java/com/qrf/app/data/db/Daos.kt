@@ -1,6 +1,7 @@
 package com.qrf.app.data.db
 
 import androidx.room.Dao
+import androidx.room.Embedded
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
@@ -79,6 +80,9 @@ interface ConversationDao {
     @Query("UPDATE conversation SET snoozedUntil = :snoozedUntil WHERE id = :id")
     suspend fun updateSnooze(id: Long, snoozedUntil: Long?)
 
+    @Query("UPDATE conversation SET snoozedUntil = NULL WHERE snoozedUntil IS NOT NULL AND snoozedUntil <= :nowMs")
+    suspend fun clearExpiredSnoozes(nowMs: Long): Int
+
     @Query(
         "UPDATE conversation SET title = :title, lane = :lane, lastMessageAt = :lastMessageAt, " +
             "unreadCount = unreadCount + :incrementUnread WHERE id = :id"
@@ -115,6 +119,18 @@ interface ConversationDao {
     }
 }
 
+data class MessageWithThread(
+    @Embedded val message: MessageEntity,
+    val sourceAccountId: Long,
+    val threadKey: String,
+    val threadTitle: String,
+    val conversationLane: Lane,
+    val sourceLabel: String,
+    val sourceBadge: String,
+    val packageName: String,
+    val profileId: Int
+)
+
 @Dao
 interface MessageDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
@@ -142,6 +158,57 @@ interface MessageDao {
             "ORDER BY m.sentAt DESC, m.id DESC"
     )
     suspend fun searchFts(matchQuery: String): List<MessageEntity>
+
+    @Query(
+        "SELECT m.*, " +
+            "c.sourceAccountId AS sourceAccountId, " +
+            "c.threadKey AS threadKey, " +
+            "c.title AS threadTitle, " +
+            "c.lane AS conversationLane, " +
+            "s.label AS sourceLabel, " +
+            "s.badge AS sourceBadge, " +
+            "s.packageName AS packageName, " +
+            "s.profileId AS profileId " +
+            "FROM message m " +
+            "INNER JOIN message_fts f ON m.id = f.rowid " +
+            "INNER JOIN conversation c ON m.conversationId = c.id " +
+            "INNER JOIN source_account s ON c.sourceAccountId = s.id " +
+            "WHERE message_fts MATCH :matchQuery " +
+            "AND (:sourceAccountId IS NULL OR c.sourceAccountId = :sourceAccountId) " +
+            "AND (:lane IS NULL OR m.messageLane = :lane OR c.lane = :lane) " +
+            "AND (:deletedOnly = 0 OR m.deletedAt IS NOT NULL) " +
+            "ORDER BY m.sentAt DESC, m.id DESC"
+    )
+    fun observeSearchFts(
+        matchQuery: String,
+        sourceAccountId: Long?,
+        lane: Lane?,
+        deletedOnly: Boolean
+    ): Flow<List<MessageWithThread>>
+
+    @Query(
+        "SELECT m.*, " +
+            "c.sourceAccountId AS sourceAccountId, " +
+            "c.threadKey AS threadKey, " +
+            "c.title AS threadTitle, " +
+            "c.lane AS conversationLane, " +
+            "s.label AS sourceLabel, " +
+            "s.badge AS sourceBadge, " +
+            "s.packageName AS packageName, " +
+            "s.profileId AS profileId " +
+            "FROM message m " +
+            "INNER JOIN conversation c ON m.conversationId = c.id " +
+            "INNER JOIN source_account s ON c.sourceAccountId = s.id " +
+            "WHERE (:sourceAccountId IS NULL OR c.sourceAccountId = :sourceAccountId) " +
+            "AND (:lane IS NULL OR m.messageLane = :lane OR c.lane = :lane) " +
+            "AND (:deletedOnly = 0 OR m.deletedAt IS NOT NULL) " +
+            "ORDER BY m.sentAt DESC, m.id DESC"
+    )
+    fun observeFiltered(
+        sourceAccountId: Long?,
+        lane: Lane?,
+        deletedOnly: Boolean
+    ): Flow<List<MessageWithThread>>
 
     @Query("DELETE FROM message WHERE sentAt < :cutoffMs")
     suspend fun deleteOlderThan(cutoffMs: Long): Int
