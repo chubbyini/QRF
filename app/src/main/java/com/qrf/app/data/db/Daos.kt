@@ -151,6 +151,9 @@ interface ConversationDao {
     @Query("UPDATE conversation SET snoozedUntil = NULL WHERE snoozedUntil IS NOT NULL AND snoozedUntil <= :nowMs")
     suspend fun clearExpiredSnoozes(nowMs: Long): Int
 
+    @Query("UPDATE conversation SET snoozedUntil = NULL WHERE id = :id AND snoozedUntil IS NOT NULL AND snoozedUntil <= :nowMs")
+    suspend fun clearExpiredSnoozeById(id: Long, nowMs: Long): Int
+
     @Query(
         "UPDATE conversation SET title = :title, lane = :lane, lastMessageAt = :lastMessageAt, " +
             "unreadCount = unreadCount + :incrementUnread WHERE id = :id"

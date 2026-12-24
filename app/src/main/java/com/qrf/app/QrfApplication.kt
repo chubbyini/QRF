@@ -10,6 +10,7 @@ class QrfApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        container.alertNotifier.ensureChannels()
         RetentionPruneWorker.scheduleDaily(this)
     }
 }

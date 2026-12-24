@@ -1,8 +1,14 @@
 package com.qrf.app.ui.screens
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -67,7 +73,10 @@ import com.qrf.app.ui.components.QrfCard
 import com.qrf.app.ui.components.QrfIcons
 import com.qrf.app.ui.components.StatusPill
 import com.qrf.app.ui.components.displayLabel
+import com.qrf.app.ui.edge.LazyEdgePanelService
+import com.qrf.app.ui.lock.canAuthenticateWithDevice
 import com.qrf.app.ui.theme.QrfColors
+import com.qrf.app.ui.widget.SojournerWidgetProvider
 
 private enum class RulesDialog {
     CAPTURE,
@@ -75,6 +84,7 @@ private enum class RulesDialog {
     WORK_RULES,
     NOISE_RULES,
     RETENTION,
+    PIN_SETUP,
     ERASE_CONFIRM
 }
 
@@ -87,11 +97,34 @@ fun RulesScreen(
     val state by viewModel.uiState.collectAsState()
     var activeDialog by remember { mutableStateOf<RulesDialog?>(null) }
     val isAndroid13Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+    var deviceAuthAvailable by remember(context) { mutableStateOf(canAuthenticateWithDevice(context)) }
 
     val roleLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) {
         viewModel.refreshHealth()
+    }
+    var notificationsGranted by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    val notificationsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        notificationsGranted = granted
+    }
+    val overlayLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        if (Settings.canDrawOverlays(context)) {
+            viewModel.setEdgePanelEnabled(true)
+            LazyEdgePanelService.syncServiceState(context, enabled = true)
+        }
     }
 
     LazyColumn(
@@ -205,9 +238,28 @@ fun RulesScreen(
                     Spacer(modifier = Modifier.width(12.dp))
                     Switch(
                         checked = state.appLockEnabled,
-                        onCheckedChange = viewModel::setAppLockEnabled,
+                        onCheckedChange = { enabled ->
+                            deviceAuthAvailable = canAuthenticateWithDevice(context)
+                            viewModel.setAppLockEnabled(enabled)
+                            SojournerWidgetProvider.refreshAll(context)
+                        },
                         colors = qrfSwitchColors()
                     )
+                }
+                if (state.appLockEnabled && !deviceAuthAvailable && !state.pinConfigured) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = QrfColors.AccentWarningMuted,
+                        border = BorderStroke(1.dp, QrfColors.AccentWarning.copy(alpha = 0.45f))
+                    ) {
+                        Text(
+                            text = "No device screen lock or fallback PIN is configured. Set a device lock or tap Set PIN below so QRF cannot be unlocked without verification.",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = QrfColors.AccentWarning,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.height(10.dp))
                 HorizontalDivider(color = QrfColors.Border)
@@ -234,6 +286,185 @@ fun RulesScreen(
                         onCheckedChange = viewModel::setFlagSecureEnabled,
                         colors = qrfSwitchColors()
                     )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                HorizontalDivider(color = QrfColors.Border)
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Fallback PIN",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = QrfColors.TextPrimary
+                        )
+                        Text(
+                            text = when {
+                                state.isSavingPin -> "Saving PIN securely…"
+                                state.pinConfigured -> "PIN configured (salted hash)"
+                                else -> "Optional backup if biometric is unavailable"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = QrfColors.TextSecondary
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (state.pinConfigured) {
+                            TextButton(
+                                onClick = viewModel::clearAppLockPin,
+                                enabled = !state.isSavingPin
+                            ) {
+                                Text("Clear", color = QrfColors.TextSecondary, style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                        TextButton(
+                            onClick = { activeDialog = RulesDialog.PIN_SETUP },
+                            enabled = !state.isSavingPin
+                        ) {
+                            Text(
+                                text = if (state.pinConfigured) "Change" else "Set PIN",
+                                color = QrfColors.AccentPrimary,
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                    }
+                }
+                if (isAndroid13Plus && !notificationsGranted) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    HorizontalDivider(color = QrfColors.Border)
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "QRF alerts permission",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = QrfColors.TextPrimary
+                            )
+                            Text(
+                                text = "Allow VIP Alerts, Snooze reminders, and Daily SITREP",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = QrfColors.TextSecondary
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    notificationsLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                            }
+                        ) {
+                            Text("Allow", color = QrfColors.AccentPrimary, style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Edge Panel card
+        item {
+            QrfCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Edge Panel",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = QrfColors.TextPrimary
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = if (state.edgePanelEnabled) {
+                                if (state.appLockEnabled) {
+                                    "Active · blanks to Unlock screen while App Lock is ON"
+                                } else {
+                                    "Active · swipe handle for priority threads"
+                                }
+                            } else {
+                                "Off · movable edge handle that inflates lazily on swipe"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = QrfColors.TextSecondary
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Switch(
+                        checked = state.edgePanelEnabled,
+                        onCheckedChange = { enabled ->
+                            if (enabled && !Settings.canDrawOverlays(context)) {
+                                val intent = Intent(
+                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    Uri.fromParts("package", context.packageName, null)
+                                )
+                                runCatching { overlayLauncher.launch(intent) }
+                            } else {
+                                viewModel.setEdgePanelEnabled(enabled)
+                                LazyEdgePanelService.syncServiceState(context, enabled = enabled)
+                            }
+                        },
+                        colors = qrfSwitchColors()
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                HorizontalDivider(color = QrfColors.Border)
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Handle side",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = QrfColors.TextPrimary
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = !state.edgePanelOnRight,
+                            onClick = { viewModel.setEdgePanelOnRight(false) },
+                            label = { Text("Left") },
+                            colors = qrfFilterChipColors()
+                        )
+                        FilterChip(
+                            selected = state.edgePanelOnRight,
+                            onClick = { viewModel.setEdgePanelOnRight(true) },
+                            label = { Text("Right") },
+                            colors = qrfFilterChipColors()
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Vertical position",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = QrfColors.TextPrimary
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val presets = listOf("Top" to 0.2f, "Mid" to 0.45f, "Low" to 0.7f)
+                        presets.forEach { (label, frac) ->
+                            val selected = kotlin.math.abs(state.edgePanelVerticalFraction - frac) < 0.08f
+                            FilterChip(
+                                selected = selected,
+                                onClick = { viewModel.setEdgePanelVerticalFraction(frac) },
+                                label = { Text(label) },
+                                colors = qrfFilterChipColors()
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -372,6 +603,13 @@ fun RulesScreen(
             onDismiss = { activeDialog = null },
             onSave = { days ->
                 viewModel.setRetentionDays(days)
+                activeDialog = null
+            }
+        )
+        RulesDialog.PIN_SETUP -> PinSetupDialog(
+            onDismiss = { activeDialog = null },
+            onSave = { pin ->
+                viewModel.setAppLockPin(pin)
                 activeDialog = null
             }
         )
@@ -1174,6 +1412,73 @@ private fun RetentionDialog(
 }
 
 private fun ruleCountLabel(count: Int): String = if (count == 1) "1 rule" else "$count rules"
+
+@Composable
+private fun PinSetupDialog(
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit
+) {
+    var pin by remember { mutableStateOf("") }
+    var confirmPin by remember { mutableStateOf("") }
+    val valid = pin.length >= 4 && pin == confirmPin
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = QrfColors.Surface,
+        titleContentColor = QrfColors.TextPrimary,
+        textContentColor = QrfColors.TextSecondary,
+        title = { Text("Set App Lock PIN") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Enter a 4–12 digit fallback PIN. Only a salted hash is saved.")
+                OutlinedTextField(
+                    value = pin,
+                    onValueChange = { pin = it.filter(Char::isDigit).take(12) },
+                    label = { Text("PIN") },
+                    singleLine = true,
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = qrfTextFieldColors()
+                )
+                OutlinedTextField(
+                    value = confirmPin,
+                    onValueChange = { confirmPin = it.filter(Char::isDigit).take(12) },
+                    label = { Text("Confirm PIN") },
+                    singleLine = true,
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = qrfTextFieldColors()
+                )
+                if (confirmPin.isNotEmpty() && pin != confirmPin) {
+                    Text(
+                        text = "PINs do not match",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = QrfColors.AccentDanger
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = QrfColors.TextSecondary)
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(pin) },
+                enabled = valid,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = QrfColors.AccentPrimary,
+                    contentColor = QrfColors.Background
+                )
+            ) {
+                Text("Save PIN")
+            }
+        }
+    )
+}
 
 private fun matchTypeLabel(type: MatchType): String = when (type) {
     MatchType.APP_SOURCE -> "Source app"

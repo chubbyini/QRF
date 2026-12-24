@@ -391,5 +391,7 @@ class RulesViewModelTest {
         override suspend fun updateConversationSnooze(id: Long, snoozedUntil: Long?) = Unit
 
         override suspend fun clearExpiredSnoozes(nowMs: Long): Int = 0
+
+        override suspend fun clearExpiredSnoozeById(id: Long, nowMs: Long): Int = 0
     }
 }

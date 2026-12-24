@@ -17,6 +17,7 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,10 +53,19 @@ enum class QrfTab(
 @Composable
 fun QrfNavHost(
     container: AppContainer,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    pendingConversationId: Long? = null,
+    onPendingConversationConsumed: () -> Unit = {}
 ) {
     var selectedTab by rememberSaveable { mutableStateOf(QrfTab.INBOX) }
     var openConversationId by rememberSaveable { mutableStateOf<Long?>(null) }
+
+    LaunchedEffect(pendingConversationId) {
+        if (pendingConversationId != null && pendingConversationId > 0L) {
+            openConversationId = pendingConversationId
+            onPendingConversationConsumed()
+        }
+    }
 
     val navScope = rememberCoroutineScope()
     val rulesViewModel = remember(container, navScope) {

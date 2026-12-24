@@ -1,0 +1,101 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Outer nautical dial ring (#8a8f98) -->
+    <path
+        android:pathData="M54,8 A46,46 0 1,0 54,100 A46,46 0 1,0 54,8 Z"
+        android:strokeWidth="1.6"
+        android:strokeColor="#FF8A8F98" />
+
+    <!-- Inner degree ring & subtle crosshairs (#5b6068) -->
+    <path
+        android:pathData="M54,16 A38,38 0 1,0 54,92 A38,38 0 1,0 54,16 Z"
+        android:strokeWidth="0.9"
+        android:strokeColor="#FF5B6068" />
+    <path
+        android:pathData="M54,16 L54,23 M54,85 L54,92 M16,54 L23,54 M85,54 L92,54"
+        android:strokeWidth="0.8"
+        android:strokeColor="#FF5B6068" />
+
+    <!-- Minor degree ticks (#5b6068) -->
+    <path
+        android:pathData="M69.9,15.7 L71.2,12.4 M38.1,15.7 L36.8,12.4 M92.3,38.1 L95.6,36.8 M92.3,69.9 L95.6,71.2 M69.9,92.3 L71.2,95.6 M38.1,92.3 L36.8,95.6 M15.7,69.9 L12.4,71.2 M15.7,38.1 L12.4,36.8"
+        android:strokeWidth="1.0"
+        android:strokeLineCap="round"
+        android:strokeColor="#FF5B6068" />
+
+    <!-- Major cardinal & intercardinal degree ticks (#e8e6e1) -->
+    <path
+        android:pathData="M54,9 L54,15.5 M54,92.5 L54,99 M9,54 L15.5,54 M92.5,54 L99,54 M81.6,26.4 L85.8,22.2 M81.6,81.6 L85.8,85.8 M26.4,81.6 L22.2,85.8 M26.4,26.4 L22.2,22.2"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:strokeColor="#FFE8E6E1" />
+
+    <!-- Lagos -> Kaduna -> Cross River route line (#e8e6e1) -->
+    <path
+        android:pathData="M31,73 Q40,46 53,30 Q67,44 76,71"
+        android:strokeWidth="1.1"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeColor="#FFE8E6E1" />
+
+    <!-- Route waypoint nodes with deep cutouts (#0b0f1a core, #e8e6e1 rim) -->
+    <path
+        android:fillColor="#FF0B0F1A"
+        android:pathData="M31,70.2 A2.8,2.8 0 1,0 31,75.8 A2.8,2.8 0 1,0 31,70.2 Z M53,27.2 A2.8,2.8 0 1,0 53,32.8 A2.8,2.8 0 1,0 53,27.2 Z M76,68.2 A2.8,2.8 0 1,0 76,73.8 A2.8,2.8 0 1,0 76,68.2 Z"
+        android:strokeWidth="1.3"
+        android:strokeColor="#FFE8E6E1" />
+
+    <!-- Flat wake behind ship (#e8e6e1) -->
+    <path
+        android:pathData="M67,63.5 L83,63.5 M69,66.2 L79,66.2"
+        android:strokeWidth="1.3"
+        android:strokeLineCap="round"
+        android:strokeColor="#FFE8E6E1" />
+
+    <!-- Shaded aft sail & stern cabin (#8a8f98) -->
+    <path
+        android:fillColor="#FF8A8F98"
+        android:pathData="M58,41 L66.5,56.5 L58,56.5 Z" />
+    <path
+        android:fillColor="#FF8A8F98"
+        android:pathData="M59,58 L66.5,58 L65,63 L59,63 Z" />
+
+    <!-- Primary sails & masts (#e8e6e1) -->
+    <path
+        android:fillColor="#FFE8E6E1"
+        android:pathData="M54,36 L43.5,56.5 L54,56.5 Z" />
+    <path
+        android:fillColor="#FFE8E6E1"
+        android:pathData="M43,43 L37.5,56 L43,56 Z" />
+    <path
+        android:pathData="M54,33 L54,59 M58,39 L58,59 M43,41 L43,59"
+        android:strokeWidth="1.5"
+        android:strokeLineCap="round"
+        android:strokeColor="#FFE8E6E1" />
+
+    <!-- Sail seams (#5b6068) -->
+    <path
+        android:pathData="M51,42 L51,56.5 M48,48 L48,56.5"
+        android:strokeWidth="0.7"
+        android:strokeColor="#FF5B6068" />
+
+    <!-- Ship hull (#e8e6e1) with bowsprit pointing counter-clockwise -->
+    <path
+        android:fillColor="#FFE8E6E1"
+        android:pathData="M29,57.5 L37,59 L67.5,59 L65,65.5 L40.5,65.5 L33.5,60.5 Z" />
+
+    <!-- Silhouette edge & portholes (#0b0f1a) -->
+    <path
+        android:fillColor="#FF0B0F1A"
+        android:pathData="M45,61.2 A1.1,1.1 0 1,0 45,63.4 A1.1,1.1 0 1,0 45,61.2 Z M51.5,61.2 A1.1,1.1 0 1,0 51.5,63.4 A1.1,1.1 0 1,0 51.5,61.2 Z M58,61.2 A1.1,1.1 0 1,0 58,63.4 A1.1,1.1 0 1,0 58,61.2 Z" />
+
+    <!-- Cyan ensign pennant (#38bdf8) -->
+    <path
+        android:fillColor="#FF38BDF8"
+        android:pathData="M54,33 L64.5,35.8 L54,38.6 Z" />
+
+</vector>
