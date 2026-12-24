@@ -98,11 +98,40 @@ class AppContainer(context: Context) {
     }
     val callRepository: CallRepository get() = currentDbGraph().callRepository
 
+    /**
+     * Non-destructively checkpoints, truncates, and temporarily closes the active SQLCipher
+     * connection while holding [dbGraphLock] so callers can copy a single quiescent DB file.
+     * Leaves [_databaseVersion], [replyCache], and [sitrepStore] untouched.
+     */
+    fun <T> withDatabaseQuiesced(block: () -> T): T = synchronized(dbGraphLock) {
+        val old = dbGraph
+        if (old != null && old.database.isOpen) {
+            old.database.openHelper.writableDatabase
+                .query("PRAGMA wal_checkpoint(TRUNCATE)")
+                .use { it.moveToFirst() }
+            old.database.close()
+            if (!old.database.isOpen) {
+                resetInvalidationTrackerForReopen(old.database)
+            }
+        }
+        block()
+    }
+
+    private fun resetInvalidationTrackerForReopen(database: QrfDatabase) {
+        // Room 2.6.1 only resets InvalidationTracker.initialized in onAutoCloseCallback(),
+        // not in RoomDatabase.close(). Without resetting it, reusing DbGraph after a quiesced
+        // close drops TEMP room_table_modification_log and silently detaches Flow observers.
+        val method = database.invalidationTracker.javaClass.getDeclaredMethod("onAutoCloseCallback")
+        method.isAccessible = true
+        method.invoke(database.invalidationTracker)
+    }
+
     val backupManager: BackupManager = BackupManager(
         context = appContext,
         keyManager = keyManager,
         preferences = preferences,
         databaseProvider = { database },
+        withDatabaseQuiesced = { block -> withDatabaseQuiesced(block) },
         withDatabaseClosed = { block ->
             val committed = synchronized(dbGraphLock) {
                 val old = dbGraph
