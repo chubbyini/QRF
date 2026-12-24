@@ -15,6 +15,7 @@ import com.qrf.app.data.prefs.QrfPreferences
 import com.qrf.app.data.repo.CallRepository
 import com.qrf.app.data.repo.MessageRepository
 import com.qrf.app.data.security.BackupManager
+import com.qrf.app.data.security.BackupTempCleaner
 import com.qrf.app.data.security.KeystoreKeyManager
 import com.qrf.app.data.worker.SitrepStore
 import com.qrf.app.data.worker.SitrepWorker
@@ -77,7 +78,12 @@ class AppContainer(context: Context) {
         val existing = dbGraph
         if (existing != null) return existing
         return synchronized(dbGraphLock) {
-            dbGraph ?: DbGraph(appContext, keyManager, preferences).also { dbGraph = it }
+            dbGraph ?: run {
+                BackupTempCleaner.recoverPendingRestoreIfNeeded(
+                    appContext.getDatabasePath(QrfDatabase.DATABASE_NAME)
+                )
+                DbGraph(appContext, keyManager, preferences).also { dbGraph = it }
+            }
         }
     }
 
@@ -99,31 +105,12 @@ class AppContainer(context: Context) {
     val callRepository: CallRepository get() = currentDbGraph().callRepository
 
     /**
-     * Non-destructively checkpoints, truncates, and temporarily closes the active SQLCipher
-     * connection while holding [dbGraphLock] so callers can copy a single quiescent DB file.
-     * Leaves [_databaseVersion], [replyCache], and [sitrepStore] untouched.
+     * Runs [block] while holding [dbGraphLock] against the open database without
+     * closing Room, using reflection, or mutating [_databaseVersion], [replyCache],
+     * or [sitrepStore].
      */
     fun <T> withDatabaseQuiesced(block: () -> T): T = synchronized(dbGraphLock) {
-        val old = dbGraph
-        if (old != null && old.database.isOpen) {
-            old.database.openHelper.writableDatabase
-                .query("PRAGMA wal_checkpoint(TRUNCATE)")
-                .use { it.moveToFirst() }
-            old.database.close()
-            if (!old.database.isOpen) {
-                resetInvalidationTrackerForReopen(old.database)
-            }
-        }
         block()
-    }
-
-    private fun resetInvalidationTrackerForReopen(database: QrfDatabase) {
-        // Room 2.6.1 only resets InvalidationTracker.initialized in onAutoCloseCallback(),
-        // not in RoomDatabase.close(). Without resetting it, reusing DbGraph after a quiesced
-        // close drops TEMP room_table_modification_log and silently detaches Flow observers.
-        val method = database.invalidationTracker.javaClass.getDeclaredMethod("onAutoCloseCallback")
-        method.isAccessible = true
-        method.invoke(database.invalidationTracker)
     }
 
     val backupManager: BackupManager = BackupManager(

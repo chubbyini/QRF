@@ -13,7 +13,7 @@ class QrfApplication : Application() {
         super.onCreate()
         container = AppContainer(this)
         container.backgroundScope.launch {
-            container.backupManager.cleanupOrphanTempFiles()
+            runCatching { container.backupManager.cleanupOrphanTempFiles() }
         }
         container.alertNotifier.ensureChannels()
         RetentionPruneWorker.scheduleDaily(this)

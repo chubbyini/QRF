@@ -52,32 +52,7 @@ internal object BackupTempCleaner {
 
         if (hasRecoverableMain) {
             withRecoveryLock {
-                if (!liveDbFile.exists()) {
-                    val chosenMain = dbDir.listFiles().orEmpty()
-                        .filter { child ->
-                            child.isFile &&
-                                child.name.startsWith(mainBackupPrefix) &&
-                                child.name.length > mainBackupPrefix.length
-                        }
-                        .maxWithOrNull(compareBy<File> { it.lastModified() }.thenBy { it.name })
-
-                    if (chosenMain != null) {
-                        val chosenId = chosenMain.name.removePrefix(mainBackupPrefix)
-                        // Restore sidecars before the main DB file so a second crash keeps liveDbFile absent.
-                        // If a sidecar has no .restore_bak_<id>, leave any existing sidecar untouched because
-                        // SIGKILL may have occurred after moving the main file and before moving its sidecars.
-                        for (suffix in DB_FILE_SUFFIXES) {
-                            if (suffix.isEmpty()) continue
-                            val sidecarBak = File(dbDir, "$dbName$suffix.restore_bak_$chosenId")
-                            if (sidecarBak.exists()) {
-                                runCatching {
-                                    moveFileReplacing(sidecarBak, File(dbDir, "$dbName$suffix"))
-                                }
-                            }
-                        }
-                        runCatching { moveFileReplacing(chosenMain, liveDbFile) }
-                    }
-                }
+                recoverPendingRestoreIfNeeded(liveDbFile)
             }
         }
 
@@ -93,6 +68,56 @@ internal object BackupTempCleaner {
                 }
             }
         }
+    }
+
+    /**
+     * Synchronously promotes the newest `.restore_bak_<id>` set back to [liveDbFile] if
+     * [liveDbFile] is missing (e.g. after `SIGKILL` mid-swap). Must be called while holding
+     * the DB graph lock before opening Room so an empty DB is never created over a backup.
+     *
+     * Throws without promoting [liveDbFile] if any existing sidecar backup fails to move.
+     */
+    fun recoverPendingRestoreIfNeeded(liveDbFile: File): Boolean {
+        if (liveDbFile.exists()) return false
+        val dbDir = liveDbFile.parentFile ?: return false
+        if (!dbDir.isDirectory) return false
+
+        val dbName = liveDbFile.name
+        val mainBackupPrefix = "$dbName.restore_bak_"
+        val chosenMain = dbDir.listFiles().orEmpty()
+            .filter { child ->
+                child.isFile &&
+                    child.name.startsWith(mainBackupPrefix) &&
+                    child.name.length > mainBackupPrefix.length
+            }
+            .maxWithOrNull(compareBy<File> { it.lastModified() }.thenBy { it.name })
+            ?: return false
+
+        val chosenId = chosenMain.name.removePrefix(mainBackupPrefix)
+        // Restore sidecars before the main DB file so a second crash keeps liveDbFile absent.
+        // If a sidecar has no .restore_bak_<id>, leave any existing sidecar untouched because
+        // SIGKILL may have occurred after moving the main file and before moving its sidecars.
+        // Do not swallow sidecar move failures: promote chosenMain only if all sidecars succeed.
+        val movedSidecars = ArrayList<Pair<File, File>>()
+        try {
+            for (suffix in DB_FILE_SUFFIXES) {
+                if (suffix.isEmpty()) continue
+                val sidecarBak = File(dbDir, "$dbName$suffix.restore_bak_$chosenId")
+                if (sidecarBak.exists()) {
+                    val sidecarDest = File(dbDir, "$dbName$suffix")
+                    moveFileReplacing(sidecarBak, sidecarDest)
+                    movedSidecars += sidecarDest to sidecarBak
+                }
+            }
+        } catch (err: Throwable) {
+            for ((dest, bak) in movedSidecars.asReversed()) {
+                runCatching { moveFileReplacing(dest, bak) }
+            }
+            throw err
+        }
+
+        moveFileReplacing(chosenMain, liveDbFile)
+        return true
     }
 }
 
@@ -116,9 +141,10 @@ internal fun moveFileReplacing(source: File, destination: File) {
 /**
  * Coordinates cross-device offline encrypted backups and atomic full-replace restores.
  *
- * Export quiesces and temporarily closes Room inside a non-destructive lock to copy a
- * single checkpointed DB file, then runs `sqlcipher_export` and [EncryptedBackupCodec]
- * outside the DB lock and deletes all temp artifacts in `finally`.
+ * Export takes a consistent single-file encrypted snapshot via `VACUUM INTO ?` on the
+ * open Room database inside a non-destructive lock (zero close, zero reflection), then
+ * runs `sqlcipher_export` and [EncryptedBackupCodec] outside the DB lock and deletes
+ * all temp artifacts in `finally`.
  *
  * Restore decrypts and validates the bundle first, re-encrypts the SQLite snapshot with
  * this device's Keystore-wrapped SQLCipher passphrase, verifies SQLite integrity, schema
@@ -156,18 +182,12 @@ class BackupManager(
                 check(tempDir.mkdirs()) { "Unable to create temporary export directory" }
                 QrfDatabase.ensureSqlCipherLoaded()
 
-                // Ensure the DB exists on disk before quiescing.
-                databaseProvider().openHelper.writableDatabase
-
-                val liveDbFile = appContext.getDatabasePath(QrfDatabase.DATABASE_NAME)
                 val srcCopy = File(tempDir, "src.db")
                 withDatabaseQuiesced {
-                    check(liveDbFile.exists()) { "Encrypted database file does not exist" }
-                    val walFile = File(liveDbFile.absolutePath + "-wal")
-                    check(!walFile.exists() || walFile.length() == 0L) {
-                        "Database WAL could not be quiesced for export"
-                    }
-                    liveDbFile.copyTo(srcCopy, overwrite = true)
+                    val writableDb = databaseProvider().openHelper.writableDatabase
+                    if (srcCopy.exists()) srcCopy.delete()
+                    writableDb.execSQL("VACUUM INTO ?", arrayOf<Any>(srcCopy.absolutePath))
+                    check(srcCopy.exists()) { "Database snapshot was not created" }
                 }
 
                 dbPassphrase = keyManager.getOrCreateDbPassphrase()

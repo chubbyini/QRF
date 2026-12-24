@@ -1,10 +1,10 @@
 package com.qrf.app.data
 
-import androidx.room.InvalidationTracker
 import com.qrf.app.data.db.QrfDatabase
 import com.qrf.app.data.security.BackupTempCleaner
 import com.qrf.app.data.security.BackupValidator
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -210,8 +210,50 @@ class BackupSafetyAndSchemaTest {
     }
 
     @Test
-    fun `room InvalidationTracker exposes onAutoCloseCallback for quiesced reopen`() {
-        val method = InvalidationTracker::class.java.getDeclaredMethod("onAutoCloseCallback")
-        assertEquals(0, method.parameterCount)
+    fun `recoverPendingRestoreIfNeeded returns false when live db exists and recovers when missing`() {
+        val liveDb = File(dbDir, QrfDatabase.DATABASE_NAME).apply { writeText("existing-db") }
+        val bak = File(dbDir, "${QrfDatabase.DATABASE_NAME}.restore_bak_unused").apply { writeText("bak-db") }
+
+        assertFalse(BackupTempCleaner.recoverPendingRestoreIfNeeded(liveDb))
+        assertEquals("existing-db", liveDb.readText())
+        assertTrue(bak.exists())
+
+        assertTrue(liveDb.delete())
+        assertTrue(BackupTempCleaner.recoverPendingRestoreIfNeeded(liveDb))
+        assertEquals("bak-db", liveDb.readText())
+        assertFalse(bak.exists())
+    }
+
+    @Test
+    fun `sidecar restore failure aborts main promotion and rolls back moved sidecars`() {
+        val bakMain = File(dbDir, "${QrfDatabase.DATABASE_NAME}.restore_bak_fail1").apply {
+            writeText("main-before-crash")
+        }
+        val bakWal = File(dbDir, "${QrfDatabase.DATABASE_NAME}-wal.restore_bak_fail1").apply {
+            writeText("wal-before-crash")
+        }
+        val bakShm = File(dbDir, "${QrfDatabase.DATABASE_NAME}-shm.restore_bak_fail1").apply {
+            writeText("shm-before-crash")
+        }
+        // Non-empty directory blocks Files.move(..., REPLACE_EXISTING) deterministically.
+        val blockingDir = File(dbDir, "${QrfDatabase.DATABASE_NAME}-shm").apply {
+            mkdirs()
+            File(this, "blocker.txt").writeText("locked")
+        }
+
+        assertThrows(IOException::class.java) {
+            BackupTempCleaner.cleanupOrphanTempFiles(
+                noBackupFilesDir = noBackupDir,
+                dbDir = dbDir,
+                dbName = QrfDatabase.DATABASE_NAME
+            )
+        }
+
+        assertFalse(File(dbDir, QrfDatabase.DATABASE_NAME).exists())
+        assertTrue(bakMain.exists())
+        assertTrue(bakWal.exists())
+        assertEquals("wal-before-crash", bakWal.readText())
+        assertTrue(bakShm.exists())
+        assertTrue(blockingDir.isDirectory)
     }
 }
