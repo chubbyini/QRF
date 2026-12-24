@@ -1,0 +1,436 @@
+package com.qrf.app.data.repo
+
+import androidx.room.withTransaction
+import com.qrf.app.data.db.ConversationEntity
+import com.qrf.app.data.db.MessageEntity
+import com.qrf.app.data.db.MessageWithThread
+import com.qrf.app.data.db.QrfDatabase
+import com.qrf.app.data.db.SourceAccountEntity
+import com.qrf.app.data.db.TriageRuleEntity
+import com.qrf.app.data.prefs.QrfPreferences
+import com.qrf.app.data.worker.FtsQuerySanitizer
+import com.qrf.app.domain.model.Lane
+import com.qrf.app.domain.model.SourceAccount
+import com.qrf.app.domain.model.TriageRule
+import com.qrf.app.domain.parser.NotificationInput
+import com.qrf.app.domain.parser.ParserRegistry
+import com.qrf.app.domain.triage.FocusDecisionEngine
+import com.qrf.app.domain.triage.MessageFingerprinter
+import com.qrf.app.domain.triage.OtpExtractor
+import com.qrf.app.domain.triage.TriageRuleEngine
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+
+data class IngestOutcome(
+    val sourceAccountId: Long?,
+    val threadKeys: Set<String>,
+    val insertedCount: Int,
+    val duplicateCount: Int,
+    val cancelOriginalOsNotification: Boolean,
+    val postQrfVipAlert: Boolean,
+    val redactLockscreen: Boolean,
+    val skipped: Boolean
+)
+
+internal interface MessagePersistence {
+    suspend fun <T> inTransaction(block: suspend () -> T): T
+    suspend fun getSourceAccount(packageName: String, profileId: Int): SourceAccountEntity?
+    suspend fun upsertSourceAccountAndGet(
+        packageName: String,
+        profileId: Int,
+        label: String,
+        badge: String
+    ): SourceAccountEntity
+    suspend fun getEnabledTriageRules(): List<TriageRuleEntity>
+    suspend fun getConversation(sourceAccountId: Long, threadKey: String): ConversationEntity?
+    suspend fun upsertConversationAndReturnId(
+        sourceAccountId: Long,
+        threadKey: String,
+        title: String,
+        lane: Lane,
+        lastMessageAt: Long
+    ): Long
+    suspend fun getConversationById(id: Long): ConversationEntity?
+    suspend fun insertMessageIgnore(entity: MessageEntity): Long
+    suspend fun updateConversationAfterMessage(
+        id: Long,
+        title: String,
+        lane: Lane,
+        lastMessageAt: Long,
+        incrementUnread: Int
+    )
+    fun observeSearchFts(
+        matchQuery: String,
+        sourceAccountId: Long?,
+        lane: Lane?,
+        deletedOnly: Boolean
+    ): Flow<List<MessageWithThread>>
+    fun observeFiltered(
+        sourceAccountId: Long?,
+        lane: Lane?,
+        deletedOnly: Boolean
+    ): Flow<List<MessageWithThread>>
+    suspend fun deleteMessagesOlderThan(cutoffMs: Long): Int
+    suspend fun deleteCallLogsOlderThan(cutoffMs: Long): Int
+    suspend fun updateConversationSnooze(id: Long, snoozedUntil: Long?)
+    suspend fun clearExpiredSnoozes(nowMs: Long): Int
+}
+
+private class RoomMessagePersistence(
+    private val database: QrfDatabase
+) : MessagePersistence {
+    private val sourceAccountDao = database.sourceAccountDao()
+    private val conversationDao = database.conversationDao()
+    private val messageDao = database.messageDao()
+    private val triageRuleDao = database.triageRuleDao()
+    private val callDao = database.callDao()
+
+    override suspend fun <T> inTransaction(block: suspend () -> T): T =
+        database.withTransaction(block)
+
+    override suspend fun getSourceAccount(packageName: String, profileId: Int): SourceAccountEntity? =
+        sourceAccountDao.getByPackageAndProfile(packageName, profileId)
+
+    override suspend fun upsertSourceAccountAndGet(
+        packageName: String,
+        profileId: Int,
+        label: String,
+        badge: String
+    ): SourceAccountEntity {
+        val id = sourceAccountDao.upsertAndReturnId(
+            packageName = packageName,
+            profileId = profileId,
+            label = label,
+            badge = badge
+        )
+        return checkNotNull(sourceAccountDao.getById(id)) {
+            "Expected source_account id=$id after upsert"
+        }
+    }
+
+    override suspend fun getEnabledTriageRules(): List<TriageRuleEntity> =
+        triageRuleDao.getEnabled()
+
+    override suspend fun getConversation(sourceAccountId: Long, threadKey: String): ConversationEntity? =
+        conversationDao.getByAccountAndThread(sourceAccountId, threadKey)
+
+    override suspend fun upsertConversationAndReturnId(
+        sourceAccountId: Long,
+        threadKey: String,
+        title: String,
+        lane: Lane,
+        lastMessageAt: Long
+    ): Long = conversationDao.upsertAndReturnId(
+        sourceAccountId = sourceAccountId,
+        threadKey = threadKey,
+        title = title,
+        lane = lane,
+        lastMessageAt = lastMessageAt
+    )
+
+    override suspend fun getConversationById(id: Long): ConversationEntity? =
+        conversationDao.getById(id)
+
+    override suspend fun insertMessageIgnore(entity: MessageEntity): Long =
+        messageDao.insertIgnore(entity)
+
+    override suspend fun updateConversationAfterMessage(
+        id: Long,
+        title: String,
+        lane: Lane,
+        lastMessageAt: Long,
+        incrementUnread: Int
+    ) {
+        conversationDao.updateAfterMessage(
+            id = id,
+            title = title,
+            lane = lane,
+            lastMessageAt = lastMessageAt,
+            incrementUnread = incrementUnread
+        )
+    }
+
+    override fun observeSearchFts(
+        matchQuery: String,
+        sourceAccountId: Long?,
+        lane: Lane?,
+        deletedOnly: Boolean
+    ): Flow<List<MessageWithThread>> = messageDao.observeSearchFts(
+        matchQuery = matchQuery,
+        sourceAccountId = sourceAccountId,
+        lane = lane,
+        deletedOnly = deletedOnly
+    )
+
+    override fun observeFiltered(
+        sourceAccountId: Long?,
+        lane: Lane?,
+        deletedOnly: Boolean
+    ): Flow<List<MessageWithThread>> = messageDao.observeFiltered(
+        sourceAccountId = sourceAccountId,
+        lane = lane,
+        deletedOnly = deletedOnly
+    )
+
+    override suspend fun deleteMessagesOlderThan(cutoffMs: Long): Int =
+        messageDao.deleteOlderThan(cutoffMs)
+
+    override suspend fun deleteCallLogsOlderThan(cutoffMs: Long): Int =
+        callDao.deleteLogsOlderThan(cutoffMs)
+
+    override suspend fun updateConversationSnooze(id: Long, snoozedUntil: Long?) {
+        conversationDao.updateSnooze(id, snoozedUntil)
+    }
+
+    override suspend fun clearExpiredSnoozes(nowMs: Long): Int =
+        conversationDao.clearExpiredSnoozes(nowMs)
+}
+
+/**
+ * Coordinates notification parsing, deduplication, triage, focus evaluation,
+ * durable persistence, FTS search, retention pruning, and snooze resurfacing.
+ */
+class MessageRepository internal constructor(
+    private val persistence: MessagePersistence,
+    private val preferences: QrfPreferences,
+    private val clockMs: () -> Long = System::currentTimeMillis
+) {
+    constructor(database: QrfDatabase, preferences: QrfPreferences) : this(
+        persistence = RoomMessagePersistence(database),
+        preferences = preferences
+    )
+
+    suspend fun ingestNotification(input: NotificationInput): IngestOutcome {
+        val settings = preferences.settings.value
+        val existingAccount = persistence.getSourceAccount(input.packageName, input.profileId)
+        if (existingAccount != null && !existingAccount.captureEnabled) {
+            return IngestOutcome(
+                sourceAccountId = existingAccount.id,
+                threadKeys = emptySet(),
+                insertedCount = 0,
+                duplicateCount = 0,
+                cancelOriginalOsNotification = false,
+                postQrfVipAlert = false,
+                redactLockscreen = settings.appLockEnabled,
+                skipped = true
+            )
+        }
+
+        val parsedMessages = ParserRegistry.parse(input)
+        if (parsedMessages.isEmpty()) {
+            return IngestOutcome(
+                sourceAccountId = existingAccount?.id,
+                threadKeys = emptySet(),
+                insertedCount = 0,
+                duplicateCount = 0,
+                cancelOriginalOsNotification = false,
+                postQrfVipAlert = false,
+                redactLockscreen = settings.appLockEnabled,
+                skipped = true
+            )
+        }
+
+        val (defaultLabel, defaultBadge) = defaultSourceAccountMeta(input.packageName, input.profileId)
+        val nowMs = clockMs()
+
+        return persistence.inTransaction {
+            val accountEntity = existingAccount ?: persistence.upsertSourceAccountAndGet(
+                packageName = input.packageName,
+                profileId = input.profileId,
+                label = defaultLabel,
+                badge = defaultBadge
+            )
+            if (!accountEntity.captureEnabled) {
+                return@inTransaction IngestOutcome(
+                    sourceAccountId = accountEntity.id,
+                    threadKeys = emptySet(),
+                    insertedCount = 0,
+                    duplicateCount = 0,
+                    cancelOriginalOsNotification = false,
+                    postQrfVipAlert = false,
+                    redactLockscreen = settings.appLockEnabled,
+                    skipped = true
+                )
+            }
+
+            val account = accountEntity.toDomain()
+            val rules = persistence.getEnabledTriageRules().map { it.toDomain() }
+            val dismissOriginalSetting = settings.dismissOriginalsGlobal || accountEntity.dismissOriginal
+
+            val threadKeys = LinkedHashSet<String>()
+            var insertedCount = 0
+            var duplicateCount = 0
+            var postQrfVipAlert = false
+            var allShouldCancel = true
+
+            for (parsed in parsedMessages) {
+                threadKeys += parsed.threadKey
+                val existingConv = persistence.getConversation(account.id, parsed.threadKey)
+                val triage = TriageRuleEngine.evaluate(
+                    account = account,
+                    message = parsed,
+                    currentConversationLane = existingConv?.lane,
+                    laneOverridden = existingConv?.laneOverridden ?: false,
+                    rules = rules
+                )
+                val decision = FocusDecisionEngine.decide(
+                    focusMode = settings.focusMode,
+                    triage = triage,
+                    dismissOriginalSetting = dismissOriginalSetting,
+                    appLockEnabled = settings.appLockEnabled
+                )
+                if (!decision.cancelOriginalOsNotification) {
+                    allShouldCancel = false
+                }
+
+                val conversationId = existingConv?.id ?: persistence.upsertConversationAndReturnId(
+                    sourceAccountId = account.id,
+                    threadKey = parsed.threadKey,
+                    title = parsed.threadTitle,
+                    lane = triage.conversationLane,
+                    lastMessageAt = parsed.sentAt
+                )
+                val currentConv = existingConv ?: persistence.getConversationById(conversationId)
+
+                val fingerprint = MessageFingerprinter.fingerprint(
+                    sourceAccountId = account.id,
+                    threadKey = parsed.threadKey,
+                    sender = parsed.sender,
+                    text = parsed.text,
+                    sentAt = parsed.sentAt
+                )
+                val detectedOtp = OtpExtractor.extract(parsed.text)
+                val insertedRowId = persistence.insertMessageIgnore(
+                    MessageEntity(
+                        conversationId = conversationId,
+                        sender = parsed.sender,
+                        text = parsed.text,
+                        sentAt = parsed.sentAt,
+                        capturedAt = nowMs,
+                        fingerprint = fingerprint,
+                        deletedAt = null,
+                        detectedOtp = detectedOtp,
+                        messageLane = triage.messageLane
+                    )
+                )
+
+                if (insertedRowId != -1L) {
+                    insertedCount++
+                    if (decision.postQrfVipAlert) {
+                        postQrfVipAlert = true
+                    }
+                    val nextLastMessageAt = maxOf(currentConv?.lastMessageAt ?: parsed.sentAt, parsed.sentAt)
+                    persistence.updateConversationAfterMessage(
+                        id = conversationId,
+                        title = parsed.threadTitle,
+                        lane = triage.conversationLane,
+                        lastMessageAt = nextLastMessageAt,
+                        incrementUnread = 1
+                    )
+                } else {
+                    duplicateCount++
+                }
+            }
+
+            IngestOutcome(
+                sourceAccountId = account.id,
+                threadKeys = threadKeys,
+                insertedCount = insertedCount,
+                duplicateCount = duplicateCount,
+                cancelOriginalOsNotification = dismissOriginalSetting || allShouldCancel,
+                postQrfVipAlert = postQrfVipAlert,
+                redactLockscreen = settings.appLockEnabled,
+                skipped = false
+            )
+        }
+    }
+
+    fun searchMessages(
+        query: String,
+        sourceAccountId: Long? = null,
+        lane: Lane? = null,
+        deletedOnly: Boolean = false
+    ): Flow<List<MessageWithThread>> {
+        if (query.isBlank()) {
+            return persistence.observeFiltered(
+                sourceAccountId = sourceAccountId,
+                lane = lane,
+                deletedOnly = deletedOnly
+            )
+        }
+        val safeMatchQuery = FtsQuerySanitizer.toSafeMatchQuery(query)
+        if (safeMatchQuery.isEmpty()) {
+            return flowOf(emptyList())
+        }
+        return persistence.observeSearchFts(
+            matchQuery = safeMatchQuery,
+            sourceAccountId = sourceAccountId,
+            lane = lane,
+            deletedOnly = deletedOnly
+        )
+    }
+
+    suspend fun pruneOlderThan(cutoffMs: Long): Int = persistence.inTransaction {
+        val prunedMessages = persistence.deleteMessagesOlderThan(cutoffMs)
+        val prunedLogs = persistence.deleteCallLogsOlderThan(cutoffMs)
+        prunedMessages + prunedLogs
+    }
+
+    suspend fun getConversationById(id: Long): ConversationEntity? =
+        persistence.getConversationById(id)
+
+    suspend fun updateConversationSnooze(id: Long, snoozedUntil: Long?) {
+        persistence.updateConversationSnooze(id, snoozedUntil)
+    }
+
+    suspend fun clearExpiredSnoozes(nowMs: Long = clockMs()): Int =
+        persistence.clearExpiredSnoozes(nowMs)
+
+    private fun SourceAccountEntity.toDomain(): SourceAccount = SourceAccount(
+        id = id,
+        packageName = packageName,
+        profileId = profileId,
+        label = label,
+        badge = badge,
+        captureEnabled = captureEnabled,
+        dismissOriginal = dismissOriginal
+    )
+
+    private fun TriageRuleEntity.toDomain(): TriageRule = TriageRule(
+        id = id,
+        lane = lane,
+        matchType = matchType,
+        pattern = pattern,
+        isVip = isVip,
+        enabled = enabled,
+        priority = priority
+    )
+
+    companion object {
+        const val PKG_WHATSAPP = "com.whatsapp"
+        const val PKG_WHATSAPP_BUSINESS = "com.whatsapp.w4b"
+        const val PKG_SLACK = "com.Slack"
+
+        internal fun defaultSourceAccountMeta(packageName: String, profileId: Int): Pair<String, String> =
+            when (packageName) {
+                PKG_WHATSAPP -> {
+                    if (profileId == 0) "WhatsApp" to "WA" else "WhatsApp Dual" to "WA Dual"
+                }
+                PKG_WHATSAPP_BUSINESS -> {
+                    if (profileId == 0) "WhatsApp Business" to "WA Biz" else "WhatsApp Business Dual" to "WA Biz Dual"
+                }
+                PKG_SLACK -> {
+                    if (profileId == 0) "Slack" to "Slack" else "Slack Dual" to "Slack $profileId"
+                }
+                else -> {
+                    val base = packageName
+                        .substringAfterLast('.')
+                        .replaceFirstChar { it.uppercaseChar() }
+                        .ifBlank { packageName }
+                    val label = if (profileId == 0) base else "$base ($profileId)"
+                    val badge = if (profileId == 0) base.take(10) else "${base.take(7)} $profileId"
+                    label to badge
+                }
+            }
+    }
+}
