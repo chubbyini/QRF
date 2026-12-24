@@ -11,6 +11,7 @@ import com.qrf.app.data.db.TriageRuleEntity
 import com.qrf.app.data.prefs.QrfPreferences
 import com.qrf.app.data.worker.FtsQuerySanitizer
 import com.qrf.app.domain.model.Lane
+import com.qrf.app.domain.model.MatchType
 import com.qrf.app.domain.model.SourceAccount
 import com.qrf.app.domain.model.TriageRule
 import com.qrf.app.domain.parser.NotificationInput
@@ -39,6 +40,12 @@ data class IngestOutcome(
     val vipBody: String? = null,
     val vipSourceBadge: String? = null
 )
+
+enum class QuickThreadRuleOutcome {
+    RULE_APPLIED,
+    LANE_ONLY_BLANK_TITLE,
+    NOT_FOUND
+}
 
 internal interface MessagePersistence {
     suspend fun <T> inTransaction(block: suspend () -> T): T
@@ -656,9 +663,19 @@ class MessageRepository internal constructor(
         enabled: Boolean,
         wipeHistory: Boolean = false
     ): Boolean {
-        val account = persistence.getSourceAccountById(sourceAccountId) ?: return false
-        setSourceAccountCapture(account, enabled, wipeHistory)
-        return true
+        val updated = persistence.inTransaction {
+            val account = persistence.getSourceAccountById(sourceAccountId) ?: return@inTransaction false
+            persistence.updateSourceAccount(account.copy(captureEnabled = enabled))
+            if (!enabled && wipeHistory) {
+                persistence.deleteMessagesBySourceAccount(account.id)
+                persistence.deleteConversationsBySourceAccount(account.id)
+            }
+            true
+        }
+        if (updated && !enabled) {
+            onDataChanged()
+        }
+        return updated
     }
 
     suspend fun setSourceAccountCapture(
@@ -682,42 +699,60 @@ class MessageRepository internal constructor(
         conversationId: Long,
         lane: Lane,
         isVip: Boolean
-    ): Boolean {
-        val updated = persistence.inTransaction {
-            val conversation = persistence.getConversationById(conversationId) ?: return@inTransaction false
+    ): QuickThreadRuleOutcome {
+        var dataChanged = false
+        val outcome = persistence.inTransaction {
+            val conversation = persistence.getConversationById(conversationId)
+                ?: return@inTransaction QuickThreadRuleOutcome.NOT_FOUND
             val pattern = conversation.title.trim()
-            if (pattern.isNotEmpty()) {
-                val existing = persistence.getEnabledTriageRules().any { rule ->
-                    rule.enabled &&
-                        rule.matchType == com.qrf.app.domain.model.MatchType.SENDER_OR_TITLE &&
-                        rule.pattern == pattern &&
-                        rule.lane == lane &&
-                        rule.isVip == isVip
-                }
-                if (!existing) {
-                    persistence.insertTriageRule(
-                        TriageRuleEntity(
-                            lane = lane,
-                            matchType = com.qrf.app.domain.model.MatchType.SENDER_OR_TITLE,
-                            pattern = pattern,
-                            isVip = isVip,
-                            enabled = true,
-                            priority = if (isVip) 20 else 10
-                        )
+            if (pattern.isEmpty()) {
+                if (!isVip) {
+                    persistence.updateConversationLane(
+                        id = conversationId,
+                        lane = lane,
+                        laneOverridden = true
                     )
+                    dataChanged = true
                 }
+                return@inTransaction QuickThreadRuleOutcome.LANE_ONLY_BLANK_TITLE
+            }
+            val matchingRules = persistence.getEnabledTriageRules().filter { rule ->
+                rule.enabled &&
+                    rule.matchType == MatchType.SENDER_OR_TITLE &&
+                    rule.pattern.trim().equals(pattern, ignoreCase = true)
+            }
+            val hasExactMatch = matchingRules.any { rule ->
+                rule.lane == lane && rule.isVip == isVip
+            }
+            for (rule in matchingRules) {
+                if (rule.lane != lane || rule.isVip != isVip) {
+                    persistence.updateTriageRule(rule.copy(enabled = false))
+                }
+            }
+            if (!hasExactMatch) {
+                persistence.insertTriageRule(
+                    TriageRuleEntity(
+                        lane = lane,
+                        matchType = MatchType.SENDER_OR_TITLE,
+                        pattern = pattern,
+                        isVip = isVip,
+                        enabled = true,
+                        priority = if (isVip) 20 else 10
+                    )
+                )
             }
             persistence.updateConversationLane(
                 id = conversationId,
                 lane = lane,
                 laneOverridden = true
             )
-            true
+            dataChanged = true
+            QuickThreadRuleOutcome.RULE_APPLIED
         }
-        if (updated) {
+        if (dataChanged) {
             onDataChanged()
         }
-        return updated
+        return outcome
     }
 
     fun observeTriageRules(): Flow<List<TriageRuleEntity>> =

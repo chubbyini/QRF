@@ -32,6 +32,7 @@ class CallModeQuickSettingsTileTest {
                 isActive = true
             ),
             CallModeQuickSettingsTile.resolveTileState(
+                label = "QRF Calls",
                 callMode = CallMode.ALLOW_LIST_ONLY,
                 appLockEnabled = true,
                 isDeviceLocked = false
@@ -45,6 +46,7 @@ class CallModeQuickSettingsTileTest {
                 isActive = true
             ),
             CallModeQuickSettingsTile.resolveTileState(
+                label = "QRF Calls",
                 callMode = CallMode.BLOCK_LIST,
                 appLockEnabled = false,
                 isDeviceLocked = true
@@ -58,6 +60,7 @@ class CallModeQuickSettingsTileTest {
                 isActive = true
             ),
             CallModeQuickSettingsTile.resolveTileState(
+                label = "QRF Calls",
                 callMode = CallMode.SILENCE_ALL,
                 appLockEnabled = false,
                 isDeviceLocked = false
@@ -69,6 +72,7 @@ class CallModeQuickSettingsTileTest {
     fun `resolveTileState hides CallMode behind Locked subtitle when appLockEnabled and device is locked`() {
         for (mode in CallMode.entries) {
             val state = CallModeQuickSettingsTile.resolveTileState(
+                label = "QRF Calls",
                 callMode = mode,
                 appLockEnabled = true,
                 isDeviceLocked = true
@@ -128,5 +132,33 @@ class CallModeQuickSettingsTileTest {
 
         assertFalse(unlockInvoked)
         assertEquals(CallMode.ALLOW_LIST_ONLY, currentMode)
+    }
+
+    @Test
+    fun `handleTileTap reads callMode after onUnlockAndRun completes`() {
+        var currentMode = CallMode.ALLOW_LIST_ONLY
+        var readCount = 0
+        var pendingUnlockAction: (() -> Unit)? = null
+
+        CallModeQuickSettingsTile.handleTileTap(
+            readCallMode = {
+                readCount++
+                currentMode
+            },
+            appLockEnabled = true,
+            isDeviceLocked = true,
+            onSetCallMode = { currentMode = it },
+            onUnlockAndRun = { pendingUnlockAction = it }
+        )
+
+        // Mode must not be read before unlock completes.
+        assertEquals(0, readCount)
+
+        // Simulate external mode change while locked before user finishes unlocking.
+        currentMode = CallMode.BLOCK_LIST
+        pendingUnlockAction!!.invoke()
+
+        assertEquals(1, readCount)
+        assertEquals(CallMode.SILENCE_ALL, currentMode)
     }
 }

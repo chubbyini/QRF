@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import com.qrf.app.data.db.ConversationSummary
 import com.qrf.app.data.prefs.QrfPreferences
 import com.qrf.app.data.repo.MessageRepository
+import com.qrf.app.data.repo.QuickThreadRuleOutcome
 import com.qrf.app.data.worker.SitrepSummary
 import com.qrf.app.data.worker.SnoozeWorker
 import com.qrf.app.domain.model.FocusMode
@@ -62,6 +63,7 @@ import com.qrf.app.ui.components.formatFullTimestamp
 import com.qrf.app.ui.components.formatTimestamp
 import com.qrf.app.ui.components.nextMode
 import com.qrf.app.ui.theme.QrfColors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import java.util.Calendar
@@ -243,53 +245,82 @@ fun InboxScreen(
                         onClick = { onOpenThread(summary.conversation.id) },
                         onTogglePin = {
                             mutationScope.launch {
-                                repository.setConversationPinned(
-                                    summary.conversation.id,
-                                    !summary.conversation.pinned
-                                )
+                                runCatching {
+                                    repository.setConversationPinned(
+                                        summary.conversation.id,
+                                        !summary.conversation.pinned
+                                    )
+                                }.onFailure { error ->
+                                    if (error is CancellationException) throw error
+                                    statusNotice = "Unable to update pin"
+                                }
                             }
                         },
                         onSnoozeClick = { snoozeTarget = summary },
                         onAlwaysLane = { lane ->
                             mutationScope.launch {
-                                val ok = repository.createQuickThreadRule(
-                                    conversationId = summary.conversation.id,
-                                    lane = lane,
-                                    isVip = false
-                                )
                                 val laneName = lane.name.lowercase().replaceFirstChar(Char::uppercaseChar)
-                                statusNotice = if (ok) {
-                                    "Always $laneName for ${summary.conversation.title}"
-                                } else {
-                                    "Unable to update rule"
+                                runCatching {
+                                    repository.createQuickThreadRule(
+                                        conversationId = summary.conversation.id,
+                                        lane = lane,
+                                        isVip = false
+                                    )
+                                }.onSuccess { outcome ->
+                                    statusNotice = when (outcome) {
+                                        QuickThreadRuleOutcome.RULE_APPLIED ->
+                                            "Always $laneName for ${summary.conversation.title}"
+                                        QuickThreadRuleOutcome.LANE_ONLY_BLANK_TITLE ->
+                                            "Moved to $laneName (no title for rule)"
+                                        QuickThreadRuleOutcome.NOT_FOUND ->
+                                            "Unable to update rule"
+                                    }
+                                }.onFailure { error ->
+                                    if (error is CancellationException) throw error
+                                    statusNotice = "Unable to update rule"
                                 }
                             }
                         },
                         onMakeVip = {
                             mutationScope.launch {
-                                val ok = repository.createQuickThreadRule(
-                                    conversationId = summary.conversation.id,
-                                    lane = Lane.URGENT,
-                                    isVip = true
-                                )
-                                statusNotice = if (ok) {
-                                    "${summary.conversation.title} marked VIP"
-                                } else {
-                                    "Unable to mark VIP"
+                                runCatching {
+                                    repository.createQuickThreadRule(
+                                        conversationId = summary.conversation.id,
+                                        lane = Lane.URGENT,
+                                        isVip = true
+                                    )
+                                }.onSuccess { outcome ->
+                                    statusNotice = when (outcome) {
+                                        QuickThreadRuleOutcome.RULE_APPLIED ->
+                                            "${summary.conversation.title} marked VIP"
+                                        QuickThreadRuleOutcome.LANE_ONLY_BLANK_TITLE ->
+                                            "Cannot make VIP without a thread title"
+                                        QuickThreadRuleOutcome.NOT_FOUND ->
+                                            "Unable to mark VIP"
+                                    }
+                                }.onFailure { error ->
+                                    if (error is CancellationException) throw error
+                                    statusNotice = "Unable to mark VIP"
                                 }
                             }
                         },
                         onMuteApp = {
                             mutationScope.launch {
-                                val ok = repository.setSourceAccountCapture(
-                                    sourceAccountId = summary.conversation.sourceAccountId,
-                                    enabled = false,
-                                    wipeHistory = false
-                                )
-                                statusNotice = if (ok) {
-                                    "Muted ${summary.sourceLabel} (history kept)"
-                                } else {
-                                    "Unable to mute app"
+                                runCatching {
+                                    repository.setSourceAccountCapture(
+                                        sourceAccountId = summary.conversation.sourceAccountId,
+                                        enabled = false,
+                                        wipeHistory = false
+                                    )
+                                }.onSuccess { ok ->
+                                    statusNotice = if (ok) {
+                                        "Muted ${summary.sourceLabel} (history kept)"
+                                    } else {
+                                        "Unable to mute app"
+                                    }
+                                }.onFailure { error ->
+                                    if (error is CancellationException) throw error
+                                    statusNotice = "Unable to mute app"
                                 }
                             }
                         }
@@ -308,9 +339,14 @@ fun InboxScreen(
             onSelectSnoozeUntil = { untilMs ->
                 snoozeTarget = null
                 mutationScope.launch {
-                    repository.updateConversationSnooze(target.conversation.id, untilMs)
-                    if (untilMs != null) {
-                        SnoozeWorker.schedule(appContext, target.conversation.id, untilMs)
+                    runCatching {
+                        repository.updateConversationSnooze(target.conversation.id, untilMs)
+                        if (untilMs != null) {
+                            SnoozeWorker.schedule(appContext, target.conversation.id, untilMs)
+                        }
+                    }.onFailure { error ->
+                        if (error is CancellationException) throw error
+                        statusNotice = "Unable to update snooze"
                     }
                 }
             }

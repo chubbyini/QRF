@@ -52,6 +52,7 @@ class CallModeQuickSettingsTile : TileService() {
         val app = application as? QrfApplication ?: return
         val settings = app.container.preferences.settings.value
         val state = resolveTileState(
+            label = getString(R.string.qs_tile_call_mode_label),
             callMode = settings.callMode,
             appLockEnabled = settings.appLockEnabled,
             isDeviceLocked = isTileLocked()
@@ -68,6 +69,7 @@ class CallModeQuickSettingsTile : TileService() {
             FocusQuickSettingsTile.nextCallMode(current)
 
         fun resolveTileState(
+            label: String,
             callMode: CallMode,
             appLockEnabled: Boolean,
             isDeviceLocked: Boolean
@@ -83,7 +85,7 @@ class CallModeQuickSettingsTile : TileService() {
                 }
             }
             return CallModeTileState(
-                label = "QRF Calls",
+                label = label,
                 subtitle = subtitle,
                 requiresUnlock = requiresUnlock,
                 isActive = !requiresUnlock

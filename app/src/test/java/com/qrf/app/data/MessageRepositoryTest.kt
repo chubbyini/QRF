@@ -484,7 +484,7 @@ class MessageRepositoryTest {
             isVip = false
         )
 
-        assertTrue(created)
+        assertEquals(com.qrf.app.data.repo.QuickThreadRuleOutcome.RULE_APPLIED, created)
         assertEquals(txBefore + 1, persistence.transactionCount)
         assertEquals(1, changes)
         val conv = persistence.conversations.single { it.id == 7L }
@@ -504,20 +504,22 @@ class MessageRepositoryTest {
             lane = Lane.WORK,
             isVip = false
         )
-        assertTrue(duplicateCall)
+        assertEquals(com.qrf.app.data.repo.QuickThreadRuleOutcome.RULE_APPLIED, duplicateCall)
         assertEquals(1, persistence.rules.size)
 
-        // Calling with Make VIP (URGENT, isVip = true) creates a distinct VIP rule and fires VIP alert on ingest.
+        // Upgrading WORK -> URGENT + isVip disables the earlier WORK rule so only the latest rule remains enabled.
         val vipCreated = notifyingRepo.createQuickThreadRule(
             conversationId = 7L,
             lane = Lane.URGENT,
             isVip = true
         )
-        assertTrue(vipCreated)
+        assertEquals(com.qrf.app.data.repo.QuickThreadRuleOutcome.RULE_APPLIED, vipCreated)
         assertEquals(2, persistence.rules.size)
+        assertFalse(persistence.rules.first().enabled)
         val vipRule = persistence.rules.last()
         assertEquals(Lane.URGENT, vipRule.lane)
         assertTrue(vipRule.isVip)
+        assertTrue(vipRule.enabled)
         assertEquals("Ada Lovelace", vipRule.pattern)
         assertEquals(Lane.URGENT, persistence.conversations.single { it.id == 7L }.lane)
         assertTrue(persistence.conversations.single { it.id == 7L }.laneOverridden)
@@ -538,8 +540,84 @@ class MessageRepositoryTest {
         )
         assertTrue(vipIngest.postQrfVipAlert)
 
-        // Missing conversation returns false without creating rules.
-        assertFalse(notifyingRepo.createQuickThreadRule(999L, Lane.NOISE, isVip = false))
+        // Downgrading URGENT + isVip -> NOISE disables the VIP rule and leaves only NOISE enabled.
+        val downgraded = notifyingRepo.createQuickThreadRule(
+            conversationId = 7L,
+            lane = Lane.NOISE,
+            isVip = false
+        )
+        assertEquals(com.qrf.app.data.repo.QuickThreadRuleOutcome.RULE_APPLIED, downgraded)
+        val enabledRules = persistence.rules.filter { it.enabled }
+        assertEquals(1, enabledRules.size)
+        assertEquals(Lane.NOISE, enabledRules.single().lane)
+        assertFalse(enabledRules.single().isVip)
+        assertEquals(Lane.NOISE, persistence.conversations.single { it.id == 7L }.lane)
+
+        // Missing conversation returns NOT_FOUND without creating rules.
+        assertEquals(
+            com.qrf.app.data.repo.QuickThreadRuleOutcome.NOT_FOUND,
+            notifyingRepo.createQuickThreadRule(999L, Lane.NOISE, isVip = false)
+        )
+        assertEquals(3, persistence.rules.size)
+    }
+
+    @Test
+    fun `createQuickThreadRule handles blank titles, case-whitespace duplicates, and disabled rules`() = runTest {
+        val account = SourceAccountEntity(1L, "com.whatsapp", 0, "WhatsApp", "WA")
+        persistence.sourceAccounts += account
+        persistence.conversations += ConversationEntity(
+            id = 10L,
+            sourceAccountId = 1L,
+            threadKey = "blank",
+            title = "   ",
+            lane = Lane.DEFAULT,
+            laneOverridden = false,
+            lastMessageAt = 1_000L
+        )
+        persistence.conversations += ConversationEntity(
+            id = 11L,
+            sourceAccountId = 1L,
+            threadKey = "case-ws",
+            title = "  grace hopper  ",
+            lane = Lane.DEFAULT,
+            laneOverridden = false,
+            lastMessageAt = 1_000L
+        )
+
+        // Blank title with isVip = true does not lie or override lane to URGENT.
+        val blankVip = repository.createQuickThreadRule(10L, Lane.URGENT, isVip = true)
+        assertEquals(com.qrf.app.data.repo.QuickThreadRuleOutcome.LANE_ONLY_BLANK_TITLE, blankVip)
+        assertEquals(0, persistence.rules.size)
+        assertEquals(Lane.DEFAULT, persistence.conversations.single { it.id == 10L }.lane)
+        assertFalse(persistence.conversations.single { it.id == 10L }.laneOverridden)
+
+        // Blank title with !isVip applies lane override only and creates no rule.
+        val blankWork = repository.createQuickThreadRule(10L, Lane.WORK, isVip = false)
+        assertEquals(com.qrf.app.data.repo.QuickThreadRuleOutcome.LANE_ONLY_BLANK_TITLE, blankWork)
+        assertEquals(0, persistence.rules.size)
+        assertEquals(Lane.WORK, persistence.conversations.single { it.id == 10L }.lane)
+        assertTrue(persistence.conversations.single { it.id == 10L }.laneOverridden)
+
+        // Disabled matching rule does not block creation of a new enabled rule.
+        persistence.rules += TriageRuleEntity(
+            id = 1L,
+            lane = Lane.WORK,
+            matchType = MatchType.SENDER_OR_TITLE,
+            pattern = "Grace Hopper",
+            isVip = false,
+            enabled = false,
+            priority = 10
+        )
+        val createdAfterDisabled = repository.createQuickThreadRule(11L, Lane.WORK, isVip = false)
+        assertEquals(com.qrf.app.data.repo.QuickThreadRuleOutcome.RULE_APPLIED, createdAfterDisabled)
+        assertEquals(2, persistence.rules.size)
+        assertTrue(persistence.rules.last().enabled)
+        assertEquals("grace hopper", persistence.rules.last().pattern)
+
+        // Case/whitespace-insensitive duplicate detection skips inserting another rule.
+        persistence.conversations[1] = persistence.conversations[1].copy(title = "GRACE HOPPER")
+        val duplicateCase = repository.createQuickThreadRule(11L, Lane.WORK, isVip = false)
+        assertEquals(com.qrf.app.data.repo.QuickThreadRuleOutcome.RULE_APPLIED, duplicateCase)
         assertEquals(2, persistence.rules.size)
     }
 
