@@ -191,4 +191,32 @@ class KeystoreEnvelopeAndPrefsTest {
         }
         assertEquals("06:45", prefs.sitrepTime)
     }
+
+    @Test
+    fun defaultCountryCodeValidatesNormalizesAndCachesInMemory() {
+        val store = InMemoryKeyValueStore()
+        val cipher = CountingCipher()
+        val prefs = QrfPreferences(store, cipher)
+
+        assertEquals("", prefs.defaultCountryCode)
+        prefs.defaultCountryCode = " +4-4 "
+        assertEquals("+44", prefs.defaultCountryCode)
+        assertEquals("+44", prefs.settings.value.defaultCountryCode)
+        assertEquals(0, cipher.decryptCalls)
+        assertEquals(1, cipher.encryptCalls)
+
+        prefs.defaultCountryCode = "   "
+        assertEquals("", prefs.defaultCountryCode)
+
+        assertThrows(IllegalArgumentException::class.java) {
+            prefs.defaultCountryCode = "44"
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            prefs.defaultCountryCode = "+1234"
+        }
+
+        val reloadedCipher = CountingCipher()
+        val reloaded = QrfPreferences(store, reloadedCipher)
+        assertEquals("", reloaded.defaultCountryCode)
+    }
 }

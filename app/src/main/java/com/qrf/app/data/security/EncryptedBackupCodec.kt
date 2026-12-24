@@ -2,6 +2,7 @@ package com.qrf.app.data.security
 
 import com.qrf.app.data.prefs.QrfPreferences
 import com.qrf.app.data.prefs.QrfSettings
+import com.qrf.app.domain.calls.CountryCodeResolver
 import com.qrf.app.domain.model.AutoSmsConfig
 import com.qrf.app.domain.model.CallMode
 import com.qrf.app.domain.model.FocusMode
@@ -272,7 +273,8 @@ object BackupPreferencesCodec {
         appendField("edgePanelOnRight", settings.edgePanelOnRight); append(',')
         appendField("edgePanelVerticalFraction", settings.edgePanelVerticalFraction); append(',')
         appendField("whatsappCallScreeningEnabled", settings.whatsappCallScreeningEnabled); append(',')
-        appendField("whatsappCallDeclineByDefault", settings.whatsappCallDeclineByDefault)
+        appendField("whatsappCallDeclineByDefault", settings.whatsappCallDeclineByDefault); append(',')
+        appendStringField("defaultCountryCode", settings.defaultCountryCode)
         append('}')
     }
 
@@ -308,6 +310,10 @@ object BackupPreferencesCodec {
         val edgeFractionRaw = map.optionalFloat("edgePanelVerticalFraction") ?: defaults.edgePanelVerticalFraction
         require(edgeFractionRaw.isFinite()) { "edgePanelVerticalFraction must be finite" }
 
+        val defaultCountryCodeRaw = map.optionalString("defaultCountryCode") ?: defaults.defaultCountryCode
+        val defaultCountryCode = CountryCodeResolver.normalizeOverrideInput(defaultCountryCodeRaw)
+            ?: error("Invalid defaultCountryCode: $defaultCountryCodeRaw")
+
         QrfSettings(
             focusMode = focusMode,
             callMode = callMode,
@@ -336,7 +342,8 @@ object BackupPreferencesCodec {
             whatsappCallScreeningEnabled = map.optionalBoolean("whatsappCallScreeningEnabled")
                 ?: defaults.whatsappCallScreeningEnabled,
             whatsappCallDeclineByDefault = map.optionalBoolean("whatsappCallDeclineByDefault")
-                ?: defaults.whatsappCallDeclineByDefault
+                ?: defaults.whatsappCallDeclineByDefault,
+            defaultCountryCode = defaultCountryCode
         )
     }
 

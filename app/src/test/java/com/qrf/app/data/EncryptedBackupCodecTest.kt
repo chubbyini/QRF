@@ -113,7 +113,8 @@ class EncryptedBackupCodecTest {
             edgePanelOnRight = false,
             edgePanelVerticalFraction = 0.72f,
             whatsappCallScreeningEnabled = true,
-            whatsappCallDeclineByDefault = true
+            whatsappCallDeclineByDefault = true,
+            defaultCountryCode = "+44"
         )
 
         val json = BackupPreferencesCodec.encode(original)
@@ -136,6 +137,7 @@ class EncryptedBackupCodecTest {
         assertEquals(FocusMode.WORK_ONLY, settings.focusMode)
         assertFalse(settings.whatsappCallScreeningEnabled)
         assertFalse(settings.whatsappCallDeclineByDefault)
+        assertEquals("", settings.defaultCountryCode)
     }
 
     @Test

@@ -47,6 +47,7 @@ import com.qrf.app.data.worker.SitrepSummary
 import com.qrf.app.data.worker.SnoozeWorker
 import com.qrf.app.domain.model.FocusMode
 import com.qrf.app.domain.model.Lane
+import com.qrf.app.domain.triage.MediaPlaceholderDetector
 import com.qrf.app.ui.components.EmptyStateCard
 import com.qrf.app.ui.components.LaneBadge
 import com.qrf.app.ui.components.QrfCard
@@ -356,6 +357,9 @@ private fun ConversationCard(
     val conv = summary.conversation
     val isSnoozed = conv.snoozedUntil != null && conv.snoozedUntil > nowMs
     val showUrgentOverlay = !conv.laneOverridden && summary.hasUrgentMessage && conv.lane != Lane.URGENT
+    val mediaTags = remember(summary.lastMessageText) {
+        MediaPlaceholderDetector.detect(summary.lastMessageText)
+    }
     val borderColor = when {
         conv.lane == Lane.URGENT || showUrgentOverlay -> QrfColors.AccentDanger.copy(alpha = 0.45f)
         conv.pinned -> QrfColors.AccentPrimary.copy(alpha = 0.5f)
@@ -443,6 +447,14 @@ private fun ConversationCard(
                         text = "OTP",
                         textColor = QrfColors.AccentWarning,
                         backgroundColor = QrfColors.AccentWarningMuted
+                    )
+                }
+                mediaTags.forEach { tag ->
+                    StatusPill(
+                        text = tag.label,
+                        textColor = QrfColors.TextSecondary,
+                        backgroundColor = QrfColors.SurfaceElevated,
+                        borderColor = QrfColors.Border
                     )
                 }
                 if (summary.hasDeleted) {
