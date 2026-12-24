@@ -14,6 +14,8 @@ import com.qrf.app.domain.model.SourceAccount
 import com.qrf.app.domain.model.TriageRule
 import com.qrf.app.domain.parser.NotificationInput
 import com.qrf.app.domain.parser.ParserRegistry
+import com.qrf.app.domain.triage.ActiveMessageSnapshot
+import com.qrf.app.domain.triage.DeletionDetector
 import com.qrf.app.domain.triage.FocusDecisionEngine
 import com.qrf.app.domain.triage.MessageFingerprinter
 import com.qrf.app.domain.triage.OtpExtractor
@@ -29,7 +31,8 @@ data class IngestOutcome(
     val cancelOriginalOsNotification: Boolean,
     val postQrfVipAlert: Boolean,
     val redactLockscreen: Boolean,
-    val skipped: Boolean
+    val skipped: Boolean,
+    val deletedCount: Int = 0
 )
 
 internal interface MessagePersistence {
@@ -51,6 +54,8 @@ internal interface MessagePersistence {
         lastMessageAt: Long
     ): Long
     suspend fun getConversationById(id: Long): ConversationEntity?
+    suspend fun getRecentActiveMessages(conversationId: Long, limit: Int): List<MessageEntity>
+    suspend fun markMessagesDeleted(fingerprints: List<String>, deletedAt: Long): Int
     suspend fun insertMessageIgnore(entity: MessageEntity): Long
     suspend fun updateConversationAfterMessage(
         id: Long,
@@ -130,6 +135,12 @@ private class RoomMessagePersistence(
 
     override suspend fun getConversationById(id: Long): ConversationEntity? =
         conversationDao.getById(id)
+
+    override suspend fun getRecentActiveMessages(conversationId: Long, limit: Int): List<MessageEntity> =
+        messageDao.getRecentActiveByConversation(conversationId = conversationId, limit = limit)
+
+    override suspend fun markMessagesDeleted(fingerprints: List<String>, deletedAt: Long): Int =
+        if (fingerprints.isEmpty()) 0 else messageDao.markDeletedByFingerprints(fingerprints, deletedAt)
 
     override suspend fun insertMessageIgnore(entity: MessageEntity): Long =
         messageDao.insertIgnore(entity)
@@ -260,75 +271,116 @@ class MessageRepository internal constructor(
             val threadKeys = LinkedHashSet<String>()
             var insertedCount = 0
             var duplicateCount = 0
+            var deletedCount = 0
             var postQrfVipAlert = false
+            var hasDeliverableMessages = false
             var allShouldCancel = true
 
-            for (parsed in parsedMessages) {
-                threadKeys += parsed.threadKey
-                val existingConv = persistence.getConversation(account.id, parsed.threadKey)
-                val triage = TriageRuleEngine.evaluate(
-                    account = account,
-                    message = parsed,
-                    currentConversationLane = existingConv?.lane,
-                    laneOverridden = existingConv?.laneOverridden ?: false,
-                    rules = rules
-                )
-                val decision = FocusDecisionEngine.decide(
-                    focusMode = settings.focusMode,
-                    triage = triage,
-                    dismissOriginalSetting = dismissOriginalSetting,
-                    appLockEnabled = settings.appLockEnabled
-                )
-                if (!decision.cancelOriginalOsNotification) {
-                    allShouldCancel = false
+            for ((threadKey, threadParsed) in parsedMessages.groupBy { it.threadKey }) {
+                threadKeys += threadKey
+                val existingConv = persistence.getConversation(account.id, threadKey)
+                if (existingConv != null) {
+                    val activeSnapshots = persistence.getRecentActiveMessages(
+                        conversationId = existingConv.id,
+                        limit = RECENT_ACTIVE_MESSAGE_LIMIT
+                    ).map {
+                        ActiveMessageSnapshot(
+                            fingerprint = it.fingerprint,
+                            sender = it.sender,
+                            text = it.text,
+                            sentAt = it.sentAt
+                        )
+                    }
+                    val retracted = DeletionDetector.detectRetractedFingerprints(
+                        input = input,
+                        parsed = threadParsed,
+                        activeThreadMessages = activeSnapshots
+                    )
+                    if (retracted.isNotEmpty()) {
+                        deletedCount += persistence.markMessagesDeleted(retracted, nowMs)
+                    }
                 }
 
-                val conversationId = existingConv?.id ?: persistence.upsertConversationAndReturnId(
-                    sourceAccountId = account.id,
-                    threadKey = parsed.threadKey,
-                    title = parsed.threadTitle,
-                    lane = triage.conversationLane,
-                    lastMessageAt = parsed.sentAt
-                )
-                val currentConv = existingConv ?: persistence.getConversationById(conversationId)
+                val deliverableMessages = threadParsed.filterNot { it.isDeletionMarker }
+                if (deliverableMessages.isEmpty()) {
+                    continue
+                }
+                hasDeliverableMessages = true
 
-                val fingerprint = MessageFingerprinter.fingerprint(
-                    sourceAccountId = account.id,
-                    threadKey = parsed.threadKey,
-                    sender = parsed.sender,
-                    text = parsed.text,
-                    sentAt = parsed.sentAt
-                )
-                val detectedOtp = OtpExtractor.extract(parsed.text)
-                val insertedRowId = persistence.insertMessageIgnore(
-                    MessageEntity(
-                        conversationId = conversationId,
-                        sender = parsed.sender,
-                        text = parsed.text,
-                        sentAt = parsed.sentAt,
-                        capturedAt = nowMs,
-                        fingerprint = fingerprint,
-                        deletedAt = null,
-                        detectedOtp = detectedOtp,
-                        messageLane = triage.messageLane
+                var currentConv = existingConv
+                for (parsed in deliverableMessages) {
+                    val triage = TriageRuleEngine.evaluate(
+                        account = account,
+                        message = parsed,
+                        currentConversationLane = currentConv?.lane,
+                        laneOverridden = currentConv?.laneOverridden ?: false,
+                        rules = rules
                     )
-                )
-
-                if (insertedRowId != -1L) {
-                    insertedCount++
-                    if (decision.postQrfVipAlert) {
-                        postQrfVipAlert = true
+                    val decision = FocusDecisionEngine.decide(
+                        focusMode = settings.focusMode,
+                        triage = triage,
+                        dismissOriginalSetting = dismissOriginalSetting,
+                        appLockEnabled = settings.appLockEnabled
+                    )
+                    if (!decision.cancelOriginalOsNotification) {
+                        allShouldCancel = false
                     }
-                    val nextLastMessageAt = maxOf(currentConv?.lastMessageAt ?: parsed.sentAt, parsed.sentAt)
-                    persistence.updateConversationAfterMessage(
-                        id = conversationId,
+
+                    val conversationId = currentConv?.id ?: persistence.upsertConversationAndReturnId(
+                        sourceAccountId = account.id,
+                        threadKey = parsed.threadKey,
                         title = parsed.threadTitle,
                         lane = triage.conversationLane,
-                        lastMessageAt = nextLastMessageAt,
-                        incrementUnread = 1
+                        lastMessageAt = parsed.sentAt
                     )
-                } else {
-                    duplicateCount++
+                    if (currentConv == null) {
+                        currentConv = persistence.getConversationById(conversationId)
+                    }
+
+                    val fingerprint = MessageFingerprinter.fingerprint(
+                        sourceAccountId = account.id,
+                        threadKey = parsed.threadKey,
+                        sender = parsed.sender,
+                        text = parsed.text,
+                        sentAt = parsed.sentAt
+                    )
+                    val detectedOtp = OtpExtractor.extract(parsed.text)
+                    val insertedRowId = persistence.insertMessageIgnore(
+                        MessageEntity(
+                            conversationId = conversationId,
+                            sender = parsed.sender,
+                            text = parsed.text,
+                            sentAt = parsed.sentAt,
+                            capturedAt = nowMs,
+                            fingerprint = fingerprint,
+                            deletedAt = null,
+                            detectedOtp = detectedOtp,
+                            messageLane = triage.messageLane
+                        )
+                    )
+
+                    if (insertedRowId != -1L) {
+                        insertedCount++
+                        if (decision.postQrfVipAlert) {
+                            postQrfVipAlert = true
+                        }
+                        val nextLastMessageAt = maxOf(currentConv?.lastMessageAt ?: parsed.sentAt, parsed.sentAt)
+                        persistence.updateConversationAfterMessage(
+                            id = conversationId,
+                            title = parsed.threadTitle,
+                            lane = triage.conversationLane,
+                            lastMessageAt = nextLastMessageAt,
+                            incrementUnread = 1
+                        )
+                        currentConv = currentConv?.copy(
+                            title = parsed.threadTitle,
+                            lane = triage.conversationLane,
+                            lastMessageAt = nextLastMessageAt,
+                            unreadCount = currentConv.unreadCount + 1
+                        )
+                    } else {
+                        duplicateCount++
+                    }
                 }
             }
 
@@ -337,10 +389,11 @@ class MessageRepository internal constructor(
                 threadKeys = threadKeys,
                 insertedCount = insertedCount,
                 duplicateCount = duplicateCount,
-                cancelOriginalOsNotification = dismissOriginalSetting || allShouldCancel,
+                cancelOriginalOsNotification = dismissOriginalSetting || (hasDeliverableMessages && allShouldCancel),
                 postQrfVipAlert = postQrfVipAlert,
                 redactLockscreen = settings.appLockEnabled,
-                skipped = false
+                skipped = false,
+                deletedCount = deletedCount
             )
         }
     }
@@ -410,6 +463,7 @@ class MessageRepository internal constructor(
         const val PKG_WHATSAPP = "com.whatsapp"
         const val PKG_WHATSAPP_BUSINESS = "com.whatsapp.w4b"
         const val PKG_SLACK = "com.Slack"
+        private const val RECENT_ACTIVE_MESSAGE_LIMIT = 50
 
         internal fun defaultSourceAccountMeta(packageName: String, profileId: Int): Pair<String, String> =
             when (packageName) {

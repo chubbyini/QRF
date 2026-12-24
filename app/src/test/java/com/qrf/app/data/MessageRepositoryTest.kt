@@ -243,6 +243,86 @@ class MessageRepositoryTest {
         assertEquals(listOf(999L), persistence.clearedSnoozeTimes)
     }
 
+    @Test
+    fun `whatsapp deletion placeholder marks deletedAt without erasing text or inserting placeholder`() = runTest {
+        val original = NotificationInput(
+            packageName = "com.whatsapp",
+            profileId = 0,
+            postTime = 1_700_000_000_000L,
+            isGroupSummary = false,
+            title = "Ada",
+            text = "Meet at 5",
+            conversationTitle = null,
+            messages = emptyList(),
+            extras = mapOf("threadKey" to "ada")
+        )
+        val firstOutcome = repository.ingestNotification(original)
+        assertEquals(1, firstOutcome.insertedCount)
+
+        currentTimeMs = 1_700_000_020_000L
+        val deletionPlaceholder = NotificationInput(
+            packageName = "com.whatsapp",
+            profileId = 0,
+            postTime = 1_700_000_005_000L,
+            isGroupSummary = false,
+            title = "Ada",
+            text = "This message was deleted",
+            conversationTitle = null,
+            messages = emptyList(),
+            extras = mapOf("threadKey" to "ada")
+        )
+        val deletionOutcome = repository.ingestNotification(deletionPlaceholder)
+
+        assertFalse(deletionOutcome.skipped)
+        assertEquals(0, deletionOutcome.insertedCount)
+        assertEquals(1, deletionOutcome.deletedCount)
+        assertEquals(1, persistence.messages.size)
+        val saved = persistence.messages.single()
+        assertEquals("Meet at 5", saved.text)
+        assertEquals(1_700_000_020_000L, saved.deletedAt)
+        assertEquals(1, persistence.conversations.single().unreadCount)
+    }
+
+    @Test
+    fun `reposted MessagingStyle bundle dropping captured message marks deletedAt and inserts new message`() = runTest {
+        val initialBundle = NotificationInput(
+            packageName = "com.Slack",
+            profileId = 0,
+            postTime = 1_700_000_002_000L,
+            isGroupSummary = false,
+            title = "Ops",
+            text = null,
+            conversationTitle = "Ops",
+            messages = listOf(
+                StyleMessage("Ada", "First update", 1_700_000_001_000L),
+                StyleMessage("Ada", "Delete me soon", 1_700_000_002_000L)
+            ),
+            extras = mapOf("threadKey" to "ops")
+        )
+        assertEquals(2, repository.ingestNotification(initialBundle).insertedCount)
+
+        currentTimeMs = 1_700_000_030_000L
+        val retractedBundle = initialBundle.copy(
+            postTime = 1_700_000_003_000L,
+            messages = listOf(
+                StyleMessage("Ada", "First update", 1_700_000_001_000L),
+                StyleMessage("Ben", "Followup", 1_700_000_003_000L)
+            )
+        )
+        val outcome = repository.ingestNotification(retractedBundle)
+
+        assertEquals(1, outcome.insertedCount)
+        assertEquals(1, outcome.deletedCount)
+        assertEquals(3, persistence.messages.size)
+        val kept = persistence.messages.first { it.text == "First update" }
+        val retracted = persistence.messages.first { it.text == "Delete me soon" }
+        val followup = persistence.messages.first { it.text == "Followup" }
+        assertEquals(null, kept.deletedAt)
+        assertEquals(1_700_000_030_000L, retracted.deletedAt)
+        assertEquals("Delete me soon", retracted.text)
+        assertEquals(null, followup.deletedAt)
+    }
+
     private class InMemoryKeyValueStore : KeyValueStore {
         private val data = mutableMapOf<String, String>()
         override fun getString(key: String): String? = data[key]
@@ -329,6 +409,26 @@ class MessageRepositoryTest {
 
         override suspend fun getConversationById(id: Long): ConversationEntity? =
             conversations.firstOrNull { it.id == id }
+
+        override suspend fun getRecentActiveMessages(conversationId: Long, limit: Int): List<MessageEntity> =
+            messages
+                .filter { it.conversationId == conversationId && it.deletedAt == null }
+                .sortedWith(compareByDescending<MessageEntity> { it.sentAt }.thenByDescending { it.id })
+                .take(limit)
+
+        override suspend fun markMessagesDeleted(fingerprints: List<String>, deletedAt: Long): Int {
+            if (fingerprints.isEmpty()) return 0
+            val targetSet = fingerprints.toSet()
+            var updated = 0
+            for (i in messages.indices) {
+                val msg = messages[i]
+                if (msg.fingerprint in targetSet && msg.deletedAt == null) {
+                    messages[i] = msg.copy(deletedAt = deletedAt)
+                    updated++
+                }
+            }
+            return updated
+        }
 
         override suspend fun insertMessageIgnore(entity: MessageEntity): Long {
             if (messages.any { it.fingerprint == entity.fingerprint }) return -1L

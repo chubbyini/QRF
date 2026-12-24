@@ -14,6 +14,7 @@ import android.util.Log
 import com.qrf.app.QrfApplication
 import com.qrf.app.domain.parser.NotificationInput
 import com.qrf.app.domain.parser.StyleMessage
+import com.qrf.app.domain.triage.DeletionDetector
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -90,8 +91,9 @@ class QrfNotificationListenerService : NotificationListenerService() {
         rankingMap: RankingMap?,
         reason: Int
     ) {
-        // Swipe-away and cancel callbacks never delete or flag saved messages.
-        if (isDebuggable && sbn != null) {
+        // Swipe-away, app cancel, and QRF's own Dismiss Originals callbacks never delete or flag saved messages.
+        if (DeletionDetector.shouldIgnoreRemovalReason(reason)) return
+        if (sbn != null && isDebuggable) {
             Log.d(
                 TAG,
                 "REMOVE pkg=${sbn.packageName.orEmpty()} profileId=${resolveProfileId(sbn.user)} reason=$reason"
