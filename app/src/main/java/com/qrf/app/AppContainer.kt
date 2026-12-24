@@ -2,6 +2,7 @@ package com.qrf.app
 
 import android.content.Context
 import com.qrf.app.capture.InMemoryReplyCache
+import com.qrf.app.capture.SmsReplyGateway
 import com.qrf.app.data.db.CallDao
 import com.qrf.app.data.db.ConversationDao
 import com.qrf.app.data.db.MessageDao
@@ -9,8 +10,12 @@ import com.qrf.app.data.db.QrfDatabase
 import com.qrf.app.data.db.SourceAccountDao
 import com.qrf.app.data.db.TriageRuleDao
 import com.qrf.app.data.prefs.QrfPreferences
+import com.qrf.app.data.repo.CallRepository
 import com.qrf.app.data.repo.MessageRepository
 import com.qrf.app.data.security.KeystoreKeyManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 
 /**
  * Lightweight manual dependency container owned by [QrfApplication].
@@ -32,8 +37,15 @@ class AppContainer(context: Context) {
     val triageRuleDao: TriageRuleDao by lazy { database.triageRuleDao() }
     val callDao: CallDao by lazy { database.callDao() }
 
+    val backgroundScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val replyCache: InMemoryReplyCache = InMemoryReplyCache()
     val messageRepository: MessageRepository by lazy {
         MessageRepository(database = database, preferences = preferences)
+    }
+    val smsReplyGateway: SmsReplyGateway by lazy {
+        SmsReplyGateway(context = appContext, scope = backgroundScope)
+    }
+    val callRepository: CallRepository by lazy {
+        CallRepository(callDao = callDao, preferences = preferences, appContext = appContext)
     }
 }
