@@ -69,7 +69,7 @@
         <service
             android:name=".ui.tile.FocusQuickSettingsTile"
             android:exported="true"
-            android:icon="@drawable/ic_sojourner_waymark"
+            android:icon="@drawable/ic_qrf_status_compass"
             android:label="@string/qs_tile_label"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
@@ -80,7 +80,7 @@
         <service
             android:name=".ui.tile.CallModeQuickSettingsTile"
             android:exported="true"
-            android:icon="@drawable/ic_sojourner_waymark"
+            android:icon="@drawable/ic_qrf_status_compass"
             android:label="@string/qs_tile_call_mode_label"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>

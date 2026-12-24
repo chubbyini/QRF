@@ -101,6 +101,7 @@ internal interface MessagePersistence {
         lane: Lane?,
         deletedOnly: Boolean
     ): Flow<List<MessageWithThread>>
+    suspend fun getOldestMessageSentAtMs(): Long?
     suspend fun deleteMessagesOlderThan(cutoffMs: Long): Int
     suspend fun deleteMessagesBySourceAccount(sourceAccountId: Long): Int
     suspend fun deleteConversationsBySourceAccount(sourceAccountId: Long): Int
@@ -262,6 +263,9 @@ private class RoomMessagePersistence(
         lane = lane,
         deletedOnly = deletedOnly
     )
+
+    override suspend fun getOldestMessageSentAtMs(): Long? =
+        messageDao.getOldestMessageSentAtMs()
 
     override suspend fun deleteMessagesOlderThan(cutoffMs: Long): Int =
         messageDao.deleteOlderThan(cutoffMs)
@@ -588,6 +592,9 @@ class MessageRepository internal constructor(
             deletedOnly = deletedOnly
         )
     }
+
+    suspend fun getOldestMessageSentAtMs(): Long? =
+        persistence.getOldestMessageSentAtMs()
 
     suspend fun pruneOlderThan(cutoffMs: Long): Int = persistence.inTransaction {
         val prunedMessages = persistence.deleteMessagesOlderThan(cutoffMs)

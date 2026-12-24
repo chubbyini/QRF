@@ -888,6 +888,9 @@ class MessageRepositoryTest {
             return flowOf(emptyList())
         }
 
+        override suspend fun getOldestMessageSentAtMs(): Long? =
+            messages.minOfOrNull { it.sentAt }
+
         override suspend fun deleteMessagesOlderThan(cutoffMs: Long): Int {
             prunedMessageCutoffs += cutoffMs
             return deletedMessagesReturn

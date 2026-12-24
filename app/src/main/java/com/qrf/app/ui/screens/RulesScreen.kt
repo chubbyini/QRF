@@ -68,6 +68,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.qrf.app.capture.NotificationHealthMonitor
+import com.qrf.app.capture.QrfAlertNotifier
 import com.qrf.app.data.db.SourceAccountEntity
 import com.qrf.app.data.db.TriageRuleEntity
 import com.qrf.app.data.prefs.QrfPreferences
@@ -1291,6 +1292,7 @@ private fun TriageRulesDialog(
     }
     var pattern by remember { mutableStateOf("") }
     var isVip by remember { mutableStateOf(lane == Lane.URGENT) }
+    val context = LocalContext.current
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1452,6 +1454,30 @@ private fun TriageRulesDialog(
                             checked = isVip,
                             onCheckedChange = { isVip = it },
                             colors = qrfSwitchColors()
+                        )
+                    }
+                }
+
+                if (lane == Lane.URGENT) {
+                    OutlinedButton(
+                        onClick = {
+                            val channelIntent = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                putExtra(Settings.EXTRA_CHANNEL_ID, QrfAlertNotifier.CHANNEL_VIP_ALERTS)
+                            }
+                            val launched = runCatching { context.startActivity(channelIntent) }.isSuccess
+                            if (!launched) {
+                                val appIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                }
+                                runCatching { context.startActivity(appIntent) }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "VIP alert sound & vibration",
+                            color = QrfColors.AccentPrimary
                         )
                     }
                 }

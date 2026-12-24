@@ -200,13 +200,13 @@ class BackupManager(
                 plainBytes = plainFile.readBytes()
 
                 val prefsJson = BackupPreferencesCodec.encode(preferences.settings.value)
-                Result.success(
-                    EncryptedBackupCodec.export(
-                        dbBytes = plainBytes,
-                        prefsJson = prefsJson,
-                        passphrase = passphraseCopy
-                    )
+                val exported = EncryptedBackupCodec.export(
+                    dbBytes = plainBytes,
+                    prefsJson = prefsJson,
+                    passphrase = passphraseCopy
                 )
+                preferences.lastBackupExportAtMs = System.currentTimeMillis()
+                Result.success(exported)
             } catch (t: Throwable) {
                 Result.failure(t)
             } finally {

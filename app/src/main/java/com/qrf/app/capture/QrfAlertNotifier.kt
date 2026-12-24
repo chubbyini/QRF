@@ -36,6 +36,8 @@ class QrfAlertNotifier(
             ).apply {
                 description = "High-priority alerts for VIP messages breaking through Focus Mode"
                 lockscreenVisibility = NotificationCompat.VISIBILITY_PRIVATE
+                enableVibration(true)
+                vibrationPattern = VIP_VIBRATION_PATTERN
             },
             NotificationChannel(
                 CHANNEL_SNOOZE,
@@ -51,6 +53,14 @@ class QrfAlertNotifier(
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
                 description = "Once-daily summary of unread messages, deletions, and screened calls"
+                lockscreenVisibility = NotificationCompat.VISIBILITY_PRIVATE
+            },
+            NotificationChannel(
+                CHANNEL_BACKUP_REMINDERS,
+                appContext.getString(R.string.channel_backup_reminders_name),
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Periodic reminders to export an offline encrypted backup before retention pruning"
                 lockscreenVisibility = NotificationCompat.VISIBILITY_PRIVATE
             }
         )
@@ -125,6 +135,24 @@ class QrfAlertNotifier(
         )
     }
 
+    fun postBackupReminder(): Boolean {
+        val (privateTitle, privateBody) = privateCopyForBackupReminder()
+        val (publicTitle, publicBody) = publicCopyForBackupReminder()
+
+        return post(
+            notificationId = BACKUP_REMINDER_ID,
+            channelId = CHANNEL_BACKUP_REMINDERS,
+            priority = NotificationCompat.PRIORITY_DEFAULT,
+            appLockEnabled = true,
+            privateTitle = privateTitle,
+            privateBody = privateBody,
+            publicTitle = publicTitle,
+            publicBody = publicBody,
+            conversationId = null,
+            forcePrivateLockscreen = true
+        )
+    }
+
     private fun post(
         notificationId: Int,
         channelId: String,
@@ -134,16 +162,22 @@ class QrfAlertNotifier(
         privateBody: String,
         publicTitle: String,
         publicBody: String,
-        conversationId: Long?
+        conversationId: Long?,
+        forcePrivateLockscreen: Boolean = false
     ): Boolean {
         if (!canPostNotifications()) return false
         ensureChannels()
 
         val contentIntent = launchAppPendingIntent(notificationId, conversationId)
-        val visibility = notificationVisibility(appLockEnabled)
+        val redactOnLockscreen = forcePrivateLockscreen || appLockEnabled
+        val visibility = if (forcePrivateLockscreen) {
+            backupReminderVisibility()
+        } else {
+            notificationVisibility(appLockEnabled)
+        }
 
         val builder = NotificationCompat.Builder(appContext, channelId)
-            .setSmallIcon(R.drawable.ic_sojourner_waymark)
+            .setSmallIcon(STATUS_ICON_RES)
             .setContentTitle(privateTitle)
             .setContentText(privateBody)
             .setStyle(NotificationCompat.BigTextStyle().bigText(privateBody))
@@ -152,9 +186,9 @@ class QrfAlertNotifier(
             .setVisibility(visibility)
             .setContentIntent(contentIntent)
 
-        if (appLockEnabled) {
+        if (redactOnLockscreen) {
             val publicVersion = NotificationCompat.Builder(appContext, channelId)
-                .setSmallIcon(R.drawable.ic_sojourner_waymark)
+                .setSmallIcon(STATUS_ICON_RES)
                 .setContentTitle(publicTitle)
                 .setContentText(publicBody)
                 .setPriority(priority)
@@ -205,20 +239,32 @@ class QrfAlertNotifier(
         const val CHANNEL_VIP_ALERTS = "qrf_vip_alerts"
         const val CHANNEL_SNOOZE = "qrf_snooze"
         const val CHANNEL_SITREP = "qrf_sitrep"
+        const val CHANNEL_BACKUP_REMINDERS = "qrf_backup_reminders"
         const val EXTRA_CONVERSATION_ID = "com.qrf.app.extra.CONVERSATION_ID"
+
+        val STATUS_ICON_RES: Int = R.drawable.ic_qrf_status_compass
+        val VIP_VIBRATION_PATTERN: LongArray = longArrayOf(0L, 180L, 90L, 180L, 90L, 320L)
 
         private const val VIP_BASE_ID = 10_000
         private const val SNOOZE_BASE_ID = 20_000
         private const val SITREP_ID = 40_000
+        private const val BACKUP_REMINDER_ID = 50_000
         private const val ID_MASK = 0x1FFF
 
         fun notificationVisibility(appLockEnabled: Boolean): Int =
             if (appLockEnabled) NotificationCompat.VISIBILITY_PRIVATE else NotificationCompat.VISIBILITY_PUBLIC
+
+        fun backupReminderVisibility(): Int = NotificationCompat.VISIBILITY_PRIVATE
 
         fun publicCopyForVipAlert(): Pair<String, String> = "QRF" to "New QRF alert"
 
         fun publicCopyForSnooze(): Pair<String, String> = "QRF" to "Reminder ready"
 
         fun publicCopyForSitrep(): Pair<String, String> = "QRF" to "Daily summary ready"
+
+        fun privateCopyForBackupReminder(): Pair<String, String> =
+            "Backup recommended" to "Older messages will soon be pruned. Export an encrypted backup in Rules."
+
+        fun publicCopyForBackupReminder(): Pair<String, String> = "QRF" to "Backup reminder"
     }
 }

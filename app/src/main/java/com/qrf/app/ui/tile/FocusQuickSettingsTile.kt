@@ -44,7 +44,7 @@ class FocusQuickSettingsTile : TileService() {
         } else {
             callModeLabel(settings.callMode)
         }
-        tile.icon = Icon.createWithResource(this, R.drawable.ic_sojourner_waymark)
+        tile.icon = Icon.createWithResource(this, R.drawable.ic_qrf_status_compass)
         tile.state = if (settings.focusMode == FocusMode.ALL) {
             Tile.STATE_INACTIVE
         } else {
