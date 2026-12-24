@@ -1,0 +1,205 @@
+package com.qrf.app.data.db
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Transaction
+import androidx.room.Update
+import com.qrf.app.domain.model.CallListType
+import com.qrf.app.domain.model.Lane
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface SourceAccountDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnore(entity: SourceAccountEntity): Long
+
+    @Query("SELECT * FROM source_account WHERE packageName = :packageName AND profileId = :profileId LIMIT 1")
+    suspend fun getByPackageAndProfile(packageName: String, profileId: Int): SourceAccountEntity?
+
+    @Query("SELECT * FROM source_account WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): SourceAccountEntity?
+
+    @Query("SELECT * FROM source_account ORDER BY label ASC, profileId ASC")
+    suspend fun getAll(): List<SourceAccountEntity>
+
+    @Query("SELECT * FROM source_account ORDER BY label ASC, profileId ASC")
+    fun observeAll(): Flow<List<SourceAccountEntity>>
+
+    @Update
+    suspend fun update(entity: SourceAccountEntity)
+
+    @Transaction
+    suspend fun upsertAndReturnId(
+        packageName: String,
+        profileId: Int,
+        label: String,
+        badge: String,
+        captureEnabled: Boolean = true,
+        dismissOriginal: Boolean = false
+    ): Long {
+        val insertedId = insertIgnore(
+            SourceAccountEntity(
+                packageName = packageName,
+                profileId = profileId,
+                label = label,
+                badge = badge,
+                captureEnabled = captureEnabled,
+                dismissOriginal = dismissOriginal
+            )
+        )
+        if (insertedId != -1L) return insertedId
+        return checkNotNull(getByPackageAndProfile(packageName, profileId)) {
+            "Expected existing source_account for ($packageName, $profileId) after IGNORE conflict"
+        }.id
+    }
+}
+
+@Dao
+interface ConversationDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnore(entity: ConversationEntity): Long
+
+    @Query("SELECT * FROM conversation WHERE sourceAccountId = :sourceAccountId AND threadKey = :threadKey LIMIT 1")
+    suspend fun getByAccountAndThread(sourceAccountId: Long, threadKey: String): ConversationEntity?
+
+    @Query("SELECT * FROM conversation WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): ConversationEntity?
+
+    @Query("SELECT * FROM conversation ORDER BY pinned DESC, lastMessageAt DESC")
+    fun observeAll(): Flow<List<ConversationEntity>>
+
+    @Query("SELECT * FROM conversation WHERE lane = :lane ORDER BY pinned DESC, lastMessageAt DESC")
+    fun observeByLane(lane: Lane): Flow<List<ConversationEntity>>
+
+    @Update
+    suspend fun update(entity: ConversationEntity)
+
+    @Query("UPDATE conversation SET snoozedUntil = :snoozedUntil WHERE id = :id")
+    suspend fun updateSnooze(id: Long, snoozedUntil: Long?)
+
+    @Query(
+        "UPDATE conversation SET title = :title, lane = :lane, lastMessageAt = :lastMessageAt, " +
+            "unreadCount = unreadCount + :incrementUnread WHERE id = :id"
+    )
+    suspend fun updateAfterMessage(
+        id: Long,
+        title: String,
+        lane: Lane,
+        lastMessageAt: Long,
+        incrementUnread: Int
+    )
+
+    @Transaction
+    suspend fun upsertAndReturnId(
+        sourceAccountId: Long,
+        threadKey: String,
+        title: String,
+        lane: Lane = Lane.DEFAULT,
+        lastMessageAt: Long
+    ): Long {
+        val insertedId = insertIgnore(
+            ConversationEntity(
+                sourceAccountId = sourceAccountId,
+                threadKey = threadKey,
+                title = title,
+                lane = lane,
+                lastMessageAt = lastMessageAt
+            )
+        )
+        if (insertedId != -1L) return insertedId
+        return checkNotNull(getByAccountAndThread(sourceAccountId, threadKey)) {
+            "Expected existing conversation for ($sourceAccountId, $threadKey) after IGNORE conflict"
+        }.id
+    }
+}
+
+@Dao
+interface MessageDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnore(entity: MessageEntity): Long
+
+    @Query("SELECT * FROM message WHERE conversationId = :conversationId ORDER BY sentAt ASC, id ASC")
+    suspend fun getByConversation(conversationId: Long): List<MessageEntity>
+
+    @Query("SELECT * FROM message WHERE conversationId = :conversationId ORDER BY sentAt ASC, id ASC")
+    fun observeByConversation(conversationId: Long): Flow<List<MessageEntity>>
+
+    @Query("SELECT * FROM message WHERE fingerprint = :fingerprint LIMIT 1")
+    suspend fun getByFingerprint(fingerprint: String): MessageEntity?
+
+    @Query("SELECT * FROM message WHERE deletedAt IS NOT NULL ORDER BY deletedAt DESC, id DESC")
+    fun observeDeleted(): Flow<List<MessageEntity>>
+
+    @Query("UPDATE message SET deletedAt = :deletedAt WHERE fingerprint IN (:fingerprints) AND deletedAt IS NULL")
+    suspend fun markDeletedByFingerprints(fingerprints: List<String>, deletedAt: Long): Int
+
+    @Query(
+        "SELECT m.* FROM message m " +
+            "INNER JOIN message_fts f ON m.id = f.rowid " +
+            "WHERE message_fts MATCH :matchQuery " +
+            "ORDER BY m.sentAt DESC, m.id DESC"
+    )
+    suspend fun searchFts(matchQuery: String): List<MessageEntity>
+
+    @Query("DELETE FROM message WHERE sentAt < :cutoffMs")
+    suspend fun deleteOlderThan(cutoffMs: Long): Int
+
+    @Query(
+        "DELETE FROM message WHERE conversationId IN " +
+            "(SELECT id FROM conversation WHERE sourceAccountId = :sourceAccountId)"
+    )
+    suspend fun deleteBySourceAccount(sourceAccountId: Long): Int
+
+    @Query("DELETE FROM message")
+    suspend fun deleteAll(): Int
+}
+
+@Dao
+interface TriageRuleDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entity: TriageRuleEntity): Long
+
+    @Update
+    suspend fun update(entity: TriageRuleEntity)
+
+    @Query("DELETE FROM triage_rule WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("SELECT * FROM triage_rule WHERE enabled = 1 ORDER BY priority DESC, id ASC")
+    suspend fun getEnabled(): List<TriageRuleEntity>
+
+    @Query("SELECT * FROM triage_rule ORDER BY lane ASC, priority DESC, id ASC")
+    fun observeAll(): Flow<List<TriageRuleEntity>>
+}
+
+@Dao
+interface CallDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertEntryIgnore(entry: CallEntryEntity): Long
+
+    @Query("DELETE FROM call_entry WHERE id = :id")
+    suspend fun deleteEntryById(id: Long)
+
+    @Query("SELECT * FROM call_entry WHERE listType = :listType ORDER BY displayName ASC, normalizedNumber ASC")
+    suspend fun getEntriesByType(listType: CallListType): List<CallEntryEntity>
+
+    @Query("SELECT * FROM call_entry ORDER BY listType ASC, displayName ASC, normalizedNumber ASC")
+    fun observeEntries(): Flow<List<CallEntryEntity>>
+
+    @Insert
+    suspend fun insertLog(entry: CallLogEntity): Long
+
+    @Query(
+        "SELECT * FROM call_log WHERE normalizedNumber = :normalizedNumber AND calledAt >= :sinceMs " +
+            "ORDER BY calledAt DESC"
+    )
+    suspend fun getRecentCallsForNumber(normalizedNumber: String, sinceMs: Long): List<CallLogEntity>
+
+    @Query("SELECT * FROM call_log ORDER BY calledAt DESC, id DESC")
+    fun observeCallLog(): Flow<List<CallLogEntity>>
+
+    @Query("DELETE FROM call_log WHERE calledAt < :cutoffMs")
+    suspend fun deleteLogsOlderThan(cutoffMs: Long): Int
+}
