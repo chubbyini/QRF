@@ -58,7 +58,9 @@ data class QrfSettings(
     val edgePanelVerticalFraction: Float = QrfPreferences.DEFAULT_EDGE_PANEL_VERTICAL_FRACTION,
     val whatsappCallScreeningEnabled: Boolean = false,
     val whatsappCallDeclineByDefault: Boolean = false,
-    val defaultCountryCode: String = ""
+    val defaultCountryCode: String = "",
+    val lastBackupExportAtMs: Long = 0L,
+    val lastBackupReminderAtMs: Long = 0L
 )
 
 /**
@@ -226,6 +228,24 @@ class QrfPreferences internal constructor(
             }
         }
 
+    var lastBackupExportAtMs: Long
+        get() = _settings.value.lastBackupExportAtMs
+        set(value) {
+            require(value >= 0L) { "lastBackupExportAtMs must be non-negative" }
+            updateSettings(mapOf(KEY_LAST_BACKUP_EXPORT_AT_MS to value.toString())) {
+                it.copy(lastBackupExportAtMs = value)
+            }
+        }
+
+    var lastBackupReminderAtMs: Long
+        get() = _settings.value.lastBackupReminderAtMs
+        set(value) {
+            require(value >= 0L) { "lastBackupReminderAtMs must be non-negative" }
+            updateSettings(mapOf(KEY_LAST_BACKUP_REMINDER_AT_MS to value.toString())) {
+                it.copy(lastBackupReminderAtMs = value)
+            }
+        }
+
     fun replaceSettings(next: QrfSettings) {
         require(next.retentionDays >= 1) { "retentionDays must be at least 1" }
         require(next.repeatCallerConfig.thresholdCalls >= 1) { "thresholdCalls must be at least 1" }
@@ -243,6 +263,8 @@ class QrfPreferences internal constructor(
         } else {
             DEFAULT_EDGE_PANEL_VERTICAL_FRACTION
         }
+        require(next.lastBackupExportAtMs >= 0L) { "lastBackupExportAtMs must be non-negative" }
+        require(next.lastBackupReminderAtMs >= 0L) { "lastBackupReminderAtMs must be non-negative" }
         val normalized = next.copy(
             edgePanelVerticalFraction = clampedFraction,
             defaultCountryCode = normalizedCountryCode
@@ -270,7 +292,9 @@ class QrfPreferences internal constructor(
                 KEY_EDGE_PANEL_VERTICAL_FRACTION to normalized.edgePanelVerticalFraction.toString(),
                 KEY_WHATSAPP_CALL_SCREENING_ENABLED to normalized.whatsappCallScreeningEnabled.toString(),
                 KEY_WHATSAPP_CALL_DECLINE_BY_DEFAULT to normalized.whatsappCallDeclineByDefault.toString(),
-                KEY_DEFAULT_COUNTRY_CODE to normalized.defaultCountryCode
+                KEY_DEFAULT_COUNTRY_CODE to normalized.defaultCountryCode,
+                KEY_LAST_BACKUP_EXPORT_AT_MS to normalized.lastBackupExportAtMs.toString(),
+                KEY_LAST_BACKUP_REMINDER_AT_MS to normalized.lastBackupReminderAtMs.toString()
             )
         ) { normalized }
     }
@@ -307,7 +331,9 @@ class QrfPreferences internal constructor(
             whatsappCallDeclineByDefault = readBoolean(KEY_WHATSAPP_CALL_DECLINE_BY_DEFAULT, false),
             defaultCountryCode = readString(KEY_DEFAULT_COUNTRY_CODE)
                 ?.let(CountryCodeResolver::normalizeOverrideInput)
-                ?: ""
+                ?: "",
+            lastBackupExportAtMs = readLong(KEY_LAST_BACKUP_EXPORT_AT_MS, 0L).coerceAtLeast(0L),
+            lastBackupReminderAtMs = readLong(KEY_LAST_BACKUP_REMINDER_AT_MS, 0L).coerceAtLeast(0L)
         )
     }
 
@@ -324,6 +350,9 @@ class QrfPreferences internal constructor(
 
     private fun readInt(key: String, default: Int): Int =
         readString(key)?.toIntOrNull() ?: default
+
+    private fun readLong(key: String, default: Long): Long =
+        readString(key)?.toLongOrNull() ?: default
 
     private fun readFloat(key: String, default: Float): Float =
         readString(key)?.toFloatOrNull() ?: default
@@ -379,5 +408,7 @@ class QrfPreferences internal constructor(
         private const val KEY_WHATSAPP_CALL_SCREENING_ENABLED = "whatsapp_call_screening_enabled"
         private const val KEY_WHATSAPP_CALL_DECLINE_BY_DEFAULT = "whatsapp_call_decline_by_default"
         private const val KEY_DEFAULT_COUNTRY_CODE = "default_country_code"
+        private const val KEY_LAST_BACKUP_EXPORT_AT_MS = "last_backup_export_at_ms"
+        private const val KEY_LAST_BACKUP_REMINDER_AT_MS = "last_backup_reminder_at_ms"
     }
 }

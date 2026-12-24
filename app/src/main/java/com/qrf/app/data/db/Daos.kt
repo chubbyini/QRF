@@ -317,6 +317,9 @@ interface MessageDao {
     @Query("SELECT COUNT(*) FROM message WHERE deletedAt IS NOT NULL AND deletedAt >= :sinceMs")
     suspend fun countDeletedSince(sinceMs: Long): Int
 
+    @Query("SELECT MIN(sentAt) FROM message")
+    suspend fun getOldestMessageSentAtMs(): Long?
+
     @Query("DELETE FROM message WHERE sentAt < :cutoffMs")
     suspend fun deleteOlderThan(cutoffMs: Long): Int
 

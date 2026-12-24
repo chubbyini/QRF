@@ -114,7 +114,9 @@ class EncryptedBackupCodecTest {
             edgePanelVerticalFraction = 0.72f,
             whatsappCallScreeningEnabled = true,
             whatsappCallDeclineByDefault = true,
-            defaultCountryCode = "+44"
+            defaultCountryCode = "+44",
+            lastBackupExportAtMs = 1_700_000_123_456L,
+            lastBackupReminderAtMs = 1_700_000_654_321L
         )
 
         val json = BackupPreferencesCodec.encode(original)
@@ -138,6 +140,23 @@ class EncryptedBackupCodecTest {
         assertFalse(settings.whatsappCallScreeningEnabled)
         assertFalse(settings.whatsappCallDeclineByDefault)
         assertEquals("", settings.defaultCountryCode)
+        assertEquals(0L, settings.lastBackupExportAtMs)
+        assertEquals(0L, settings.lastBackupReminderAtMs)
+    }
+
+    @Test
+    fun `backup preferences codec rejects negative, non-numeric, and null backup timestamps safely`() {
+        val invalidPayloads = listOf(
+            """{"lastBackupExportAtMs":-1}""",
+            """{"lastBackupReminderAtMs":-42}""",
+            """{"lastBackupExportAtMs":"not-a-number"}""",
+            """{"lastBackupReminderAtMs":"1700000000000"}""",
+            """{"lastBackupExportAtMs":null}""",
+            """{"lastBackupReminderAtMs":null}"""
+        )
+        for (payload in invalidPayloads) {
+            assertTrue("Expected failure for $payload", BackupPreferencesCodec.decode(payload).isFailure)
+        }
     }
 
     @Test

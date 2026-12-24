@@ -427,6 +427,8 @@ class RulesViewModelTest {
             deletedOnly: Boolean
         ): Flow<List<MessageWithThread>> = flowOf(emptyList())
 
+        override suspend fun getOldestMessageSentAtMs(): Long? = null
+
         override suspend fun deleteMessagesOlderThan(cutoffMs: Long): Int = 0
 
         override suspend fun deleteMessagesBySourceAccount(sourceAccountId: Long): Int = 0

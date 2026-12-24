@@ -16,8 +16,9 @@ import com.qrf.app.data.prefs.QrfPreferences
 import com.qrf.app.ui.MainActivity
 
 /**
- * Posts QRF-owned alerts (VIP Alerts, Snooze reminders, Daily SITREP) with
- * lockscreen redaction when App Lock is enabled.
+ * Posts QRF-owned alerts (VIP Alerts, Snooze reminders, Daily SITREP, and Backup Reminders)
+ * with lockscreen redaction when App Lock is enabled (and always-private lockscreen visibility
+ * for Backup Reminders).
  */
 class QrfAlertNotifier(
     context: Context,
@@ -28,32 +29,21 @@ class QrfAlertNotifier(
 
     fun ensureChannels() {
         val manager = appContext.getSystemService(NotificationManager::class.java) ?: return
-        val channels = listOf(
+        manager.deleteNotificationChannel(LEGACY_CHANNEL_VIP_ALERTS)
+        val channels = buildChannelSpecs().map { spec ->
             NotificationChannel(
-                CHANNEL_VIP_ALERTS,
-                appContext.getString(R.string.channel_vip_name),
-                NotificationManager.IMPORTANCE_HIGH
+                spec.id,
+                appContext.getString(spec.nameResId),
+                spec.importance
             ).apply {
-                description = "High-priority alerts for VIP messages breaking through Focus Mode"
-                lockscreenVisibility = NotificationCompat.VISIBILITY_PRIVATE
-            },
-            NotificationChannel(
-                CHANNEL_SNOOZE,
-                appContext.getString(R.string.channel_snooze_name),
-                NotificationManager.IMPORTANCE_DEFAULT
-            ).apply {
-                description = "Reminders when snoozed conversations resurface"
-                lockscreenVisibility = NotificationCompat.VISIBILITY_PRIVATE
-            },
-            NotificationChannel(
-                CHANNEL_SITREP,
-                appContext.getString(R.string.channel_sitrep_name),
-                NotificationManager.IMPORTANCE_DEFAULT
-            ).apply {
-                description = "Once-daily summary of unread messages, deletions, and screened calls"
-                lockscreenVisibility = NotificationCompat.VISIBILITY_PRIVATE
+                description = spec.description
+                lockscreenVisibility = spec.lockscreenVisibility
+                if (spec.enableVibration) {
+                    enableVibration(true)
+                }
+                spec.vibrationPattern?.let { vibrationPattern = it }
             }
-        )
+        }
         manager.createNotificationChannels(channels)
     }
 
@@ -125,6 +115,25 @@ class QrfAlertNotifier(
         )
     }
 
+    fun postBackupReminder(): Boolean {
+        val spec = buildBackupReminderSpec()
+
+        return post(
+            notificationId = spec.notificationId,
+            channelId = spec.channelId,
+            smallIconRes = spec.smallIconRes,
+            priority = spec.priority,
+            appLockEnabled = true,
+            privateTitle = spec.privateTitle,
+            privateBody = spec.privateText,
+            publicTitle = spec.publicTitle,
+            publicBody = spec.publicText,
+            conversationId = null,
+            visibilityOverride = spec.visibility,
+            forcePublicVersion = true
+        )
+    }
+
     private fun post(
         notificationId: Int,
         channelId: String,
@@ -134,16 +143,20 @@ class QrfAlertNotifier(
         privateBody: String,
         publicTitle: String,
         publicBody: String,
-        conversationId: Long?
+        conversationId: Long?,
+        smallIconRes: Int = STATUS_ICON_RES,
+        visibilityOverride: Int? = null,
+        forcePublicVersion: Boolean = false
     ): Boolean {
         if (!canPostNotifications()) return false
         ensureChannels()
 
         val contentIntent = launchAppPendingIntent(notificationId, conversationId)
-        val visibility = notificationVisibility(appLockEnabled)
+        val redactOnLockscreen = forcePublicVersion || appLockEnabled
+        val visibility = visibilityOverride ?: notificationVisibility(appLockEnabled)
 
         val builder = NotificationCompat.Builder(appContext, channelId)
-            .setSmallIcon(R.drawable.ic_sojourner_waymark)
+            .setSmallIcon(smallIconRes)
             .setContentTitle(privateTitle)
             .setContentText(privateBody)
             .setStyle(NotificationCompat.BigTextStyle().bigText(privateBody))
@@ -152,9 +165,9 @@ class QrfAlertNotifier(
             .setVisibility(visibility)
             .setContentIntent(contentIntent)
 
-        if (appLockEnabled) {
+        if (redactOnLockscreen) {
             val publicVersion = NotificationCompat.Builder(appContext, channelId)
-                .setSmallIcon(R.drawable.ic_sojourner_waymark)
+                .setSmallIcon(smallIconRes)
                 .setContentTitle(publicTitle)
                 .setContentText(publicBody)
                 .setPriority(priority)
@@ -201,24 +214,108 @@ class QrfAlertNotifier(
         )
     }
 
+    data class ChannelSpec(
+        val id: String,
+        val nameResId: Int,
+        val importance: Int,
+        val description: String,
+        val lockscreenVisibility: Int,
+        val enableVibration: Boolean = false,
+        val vibrationPattern: LongArray? = null
+    )
+
+    data class BackupReminderSpec(
+        val notificationId: Int,
+        val channelId: String,
+        val smallIconRes: Int,
+        val priority: Int,
+        val visibility: Int,
+        val privateTitle: String,
+        val privateText: String,
+        val publicTitle: String,
+        val publicText: String
+    )
+
     companion object {
-        const val CHANNEL_VIP_ALERTS = "qrf_vip_alerts"
+        const val LEGACY_CHANNEL_VIP_ALERTS = "qrf_vip_alerts"
+        const val CHANNEL_VIP_ALERTS = "qrf_vip_alerts_v2"
         const val CHANNEL_SNOOZE = "qrf_snooze"
         const val CHANNEL_SITREP = "qrf_sitrep"
+        const val CHANNEL_BACKUP_REMINDERS = "qrf_backup_reminders"
         const val EXTRA_CONVERSATION_ID = "com.qrf.app.extra.CONVERSATION_ID"
+
+        val STATUS_ICON_RES: Int = R.drawable.ic_qrf_status_compass
+        val VIP_VIBRATION_PATTERN: LongArray = longArrayOf(0L, 180L, 90L, 180L, 90L, 320L)
 
         private const val VIP_BASE_ID = 10_000
         private const val SNOOZE_BASE_ID = 20_000
         private const val SITREP_ID = 40_000
+        private const val BACKUP_REMINDER_ID = 50_000
         private const val ID_MASK = 0x1FFF
+
+        fun buildChannelSpecs(): List<ChannelSpec> = listOf(
+            ChannelSpec(
+                id = CHANNEL_VIP_ALERTS,
+                nameResId = R.string.channel_vip_name,
+                importance = NotificationManager.IMPORTANCE_HIGH,
+                description = "High-priority alerts for VIP messages breaking through Focus Mode",
+                lockscreenVisibility = NotificationCompat.VISIBILITY_PRIVATE,
+                enableVibration = true,
+                vibrationPattern = VIP_VIBRATION_PATTERN
+            ),
+            ChannelSpec(
+                id = CHANNEL_SNOOZE,
+                nameResId = R.string.channel_snooze_name,
+                importance = NotificationManager.IMPORTANCE_DEFAULT,
+                description = "Reminders when snoozed conversations resurface",
+                lockscreenVisibility = NotificationCompat.VISIBILITY_PRIVATE
+            ),
+            ChannelSpec(
+                id = CHANNEL_SITREP,
+                nameResId = R.string.channel_sitrep_name,
+                importance = NotificationManager.IMPORTANCE_DEFAULT,
+                description = "Once-daily summary of unread messages, deletions, and screened calls",
+                lockscreenVisibility = NotificationCompat.VISIBILITY_PRIVATE
+            ),
+            ChannelSpec(
+                id = CHANNEL_BACKUP_REMINDERS,
+                nameResId = R.string.channel_backup_reminders_name,
+                importance = NotificationManager.IMPORTANCE_DEFAULT,
+                description = "Periodic reminders to export an offline encrypted backup before retention pruning",
+                lockscreenVisibility = NotificationCompat.VISIBILITY_PRIVATE
+            )
+        )
+
+        fun buildBackupReminderSpec(): BackupReminderSpec {
+            val (privateTitle, privateText) = privateCopyForBackupReminder()
+            val (publicTitle, publicText) = publicCopyForBackupReminder()
+            return BackupReminderSpec(
+                notificationId = BACKUP_REMINDER_ID,
+                channelId = CHANNEL_BACKUP_REMINDERS,
+                smallIconRes = STATUS_ICON_RES,
+                priority = NotificationCompat.PRIORITY_DEFAULT,
+                visibility = backupReminderVisibility(),
+                privateTitle = privateTitle,
+                privateText = privateText,
+                publicTitle = publicTitle,
+                publicText = publicText
+            )
+        }
 
         fun notificationVisibility(appLockEnabled: Boolean): Int =
             if (appLockEnabled) NotificationCompat.VISIBILITY_PRIVATE else NotificationCompat.VISIBILITY_PUBLIC
+
+        fun backupReminderVisibility(): Int = NotificationCompat.VISIBILITY_PRIVATE
 
         fun publicCopyForVipAlert(): Pair<String, String> = "QRF" to "New QRF alert"
 
         fun publicCopyForSnooze(): Pair<String, String> = "QRF" to "Reminder ready"
 
         fun publicCopyForSitrep(): Pair<String, String> = "QRF" to "Daily summary ready"
+
+        fun privateCopyForBackupReminder(): Pair<String, String> =
+            "Backup recommended" to "Older messages will soon be pruned. Export an encrypted backup in Rules."
+
+        fun publicCopyForBackupReminder(): Pair<String, String> = "QRF" to "Backup reminder"
     }
 }

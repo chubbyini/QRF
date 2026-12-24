@@ -7,6 +7,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.qrf.app.QrfApplication
+import com.qrf.app.domain.backup.BackupReminderPolicy
 import java.util.concurrent.TimeUnit
 
 /**
@@ -22,7 +23,23 @@ class RetentionPruneWorker(
         val app = applicationContext as? QrfApplication ?: return Result.failure()
         val container = app.container
         val retentionDays = container.preferences.retentionDays.coerceAtLeast(1)
-        val cutoffMs = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(retentionDays.toLong())
+        val nowMs = System.currentTimeMillis()
+        val settings = container.preferences.settings.value
+        val oldestMessageAtMs = container.messageRepository.getOldestMessageSentAtMs()
+        if (BackupReminderPolicy.shouldRemind(
+                nowMs = nowMs,
+                retentionDays = retentionDays,
+                oldestMessageAtMs = oldestMessageAtMs,
+                lastBackupExportAtMs = settings.lastBackupExportAtMs,
+                lastBackupReminderAtMs = settings.lastBackupReminderAtMs
+            )
+        ) {
+            if (container.alertNotifier.postBackupReminder()) {
+                runCatching { container.preferences.lastBackupReminderAtMs = nowMs }
+            }
+        }
+
+        val cutoffMs = nowMs - TimeUnit.DAYS.toMillis(retentionDays.toLong())
         container.messageRepository.pruneOlderThan(cutoffMs)
         return Result.success()
     }

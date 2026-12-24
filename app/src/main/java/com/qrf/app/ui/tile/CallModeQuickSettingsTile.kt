@@ -59,7 +59,7 @@ class CallModeQuickSettingsTile : TileService() {
         )
         tile.label = state.label
         tile.subtitle = state.subtitle
-        tile.icon = Icon.createWithResource(this, R.drawable.ic_sojourner_waymark)
+        tile.icon = Icon.createWithResource(this, R.drawable.ic_qrf_status_compass)
         tile.state = if (state.isActive) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         tile.updateTile()
     }
