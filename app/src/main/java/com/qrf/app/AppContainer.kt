@@ -15,6 +15,7 @@ import com.qrf.app.data.prefs.QrfPreferences
 import com.qrf.app.data.repo.CallRepository
 import com.qrf.app.data.repo.MessageRepository
 import com.qrf.app.data.security.BackupManager
+import com.qrf.app.data.security.BackupTempCleaner
 import com.qrf.app.data.security.KeystoreKeyManager
 import com.qrf.app.data.worker.SitrepStore
 import com.qrf.app.data.worker.SitrepWorker
@@ -77,7 +78,12 @@ class AppContainer(context: Context) {
         val existing = dbGraph
         if (existing != null) return existing
         return synchronized(dbGraphLock) {
-            dbGraph ?: DbGraph(appContext, keyManager, preferences).also { dbGraph = it }
+            dbGraph ?: run {
+                BackupTempCleaner.recoverPendingRestoreIfNeeded(
+                    appContext.getDatabasePath(QrfDatabase.DATABASE_NAME)
+                )
+                DbGraph(appContext, keyManager, preferences).also { dbGraph = it }
+            }
         }
     }
 
@@ -98,11 +104,21 @@ class AppContainer(context: Context) {
     }
     val callRepository: CallRepository get() = currentDbGraph().callRepository
 
+    /**
+     * Runs [block] while holding [dbGraphLock] against the open database without
+     * closing Room, using reflection, or mutating [_databaseVersion], [replyCache],
+     * or [sitrepStore].
+     */
+    fun <T> withDatabaseQuiesced(block: () -> T): T = synchronized(dbGraphLock) {
+        block()
+    }
+
     val backupManager: BackupManager = BackupManager(
         context = appContext,
         keyManager = keyManager,
         preferences = preferences,
         databaseProvider = { database },
+        withDatabaseQuiesced = { block -> withDatabaseQuiesced(block) },
         withDatabaseClosed = { block ->
             val committed = synchronized(dbGraphLock) {
                 val old = dbGraph

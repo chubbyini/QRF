@@ -234,6 +234,12 @@ object BackupValidator {
         }
         return true
     }
+
+    fun verifyIdentityHash(actualHash: String?, expectedHash: String) {
+        check(!actualHash.isNullOrBlank() && actualHash == expectedHash) {
+            "Backup database schema identity hash mismatch (expected $expectedHash, got ${actualHash ?: "missing"})"
+        }
+    }
 }
 
 /**

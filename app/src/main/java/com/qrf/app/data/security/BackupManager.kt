@@ -14,32 +14,167 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import net.zetetic.database.sqlcipher.SQLiteDatabase
 
+internal object BackupTempCleaner {
+    val DB_FILE_SUFFIXES = listOf("", "-wal", "-shm", "-journal")
+    private const val EXPORT_DIR_PREFIX = "qrf_backup_export_"
+    private const val RESTORE_DIR_PREFIX = "qrf_backup_restore_"
+    private val RESTORE_TMP_SUFFIXES = listOf(".tmp", ".tmp-wal", ".tmp-shm", ".tmp-journal")
+
+    fun cleanupOrphanTempFiles(
+        noBackupFilesDir: File?,
+        dbDir: File?,
+        dbName: String,
+        withRecoveryLock: (() -> Unit) -> Unit = { it() }
+    ) {
+        if (noBackupFilesDir != null && noBackupFilesDir.isDirectory) {
+            for (child in noBackupFilesDir.listFiles().orEmpty()) {
+                if (child.isDirectory &&
+                    (child.name.startsWith(EXPORT_DIR_PREFIX) || child.name.startsWith(RESTORE_DIR_PREFIX))
+                ) {
+                    runCatching { child.deleteRecursively() }
+                }
+            }
+        }
+
+        if (dbDir == null || !dbDir.isDirectory) return
+
+        for (child in dbDir.listFiles().orEmpty()) {
+            if (child.name.contains(".restore_") && RESTORE_TMP_SUFFIXES.any { child.name.endsWith(it) }) {
+                runCatching { child.deleteRecursively() }
+            }
+        }
+
+        val liveDbFile = File(dbDir, dbName)
+        val mainBackupPrefix = "$dbName.restore_bak_"
+        val hasRecoverableMain = !liveDbFile.exists() && dbDir.listFiles().orEmpty().any { child ->
+            child.isFile && child.name.startsWith(mainBackupPrefix) && child.name.length > mainBackupPrefix.length
+        }
+
+        if (hasRecoverableMain) {
+            withRecoveryLock {
+                recoverPendingRestoreIfNeeded(liveDbFile)
+            }
+        }
+
+        // Only delete *.restore_bak_* once the live DB file is confirmed present.
+        if (liveDbFile.exists()) {
+            for (child in dbDir.listFiles().orEmpty()) {
+                val isBackupFile = DB_FILE_SUFFIXES.any { suffix ->
+                    val prefix = "$dbName$suffix.restore_bak_"
+                    child.name.startsWith(prefix) && child.name.length > prefix.length
+                }
+                if (isBackupFile) {
+                    runCatching { child.deleteRecursively() }
+                }
+            }
+        }
+    }
+
+    /**
+     * Synchronously promotes the newest `.restore_bak_<id>` set back to [liveDbFile] if
+     * [liveDbFile] is missing (e.g. after `SIGKILL` mid-swap). Must be called while holding
+     * the DB graph lock before opening Room so an empty DB is never created over a backup.
+     *
+     * Throws without promoting [liveDbFile] if any existing sidecar backup fails to move.
+     */
+    fun recoverPendingRestoreIfNeeded(liveDbFile: File): Boolean {
+        if (liveDbFile.exists()) return false
+        val dbDir = liveDbFile.parentFile ?: return false
+        if (!dbDir.isDirectory) return false
+
+        val dbName = liveDbFile.name
+        val mainBackupPrefix = "$dbName.restore_bak_"
+        val chosenMain = dbDir.listFiles().orEmpty()
+            .filter { child ->
+                child.isFile &&
+                    child.name.startsWith(mainBackupPrefix) &&
+                    child.name.length > mainBackupPrefix.length
+            }
+            .maxWithOrNull(compareBy<File> { it.lastModified() }.thenBy { it.name })
+            ?: return false
+
+        val chosenId = chosenMain.name.removePrefix(mainBackupPrefix)
+        // Restore sidecars before the main DB file so a second crash keeps liveDbFile absent.
+        // If a sidecar has no .restore_bak_<id>, leave any existing sidecar untouched because
+        // SIGKILL may have occurred after moving the main file and before moving its sidecars.
+        // Do not swallow sidecar move failures: promote chosenMain only if all sidecars succeed.
+        val movedSidecars = ArrayList<Pair<File, File>>()
+        try {
+            for (suffix in DB_FILE_SUFFIXES) {
+                if (suffix.isEmpty()) continue
+                val sidecarBak = File(dbDir, "$dbName$suffix.restore_bak_$chosenId")
+                if (sidecarBak.exists()) {
+                    val sidecarDest = File(dbDir, "$dbName$suffix")
+                    moveFileReplacing(sidecarBak, sidecarDest)
+                    movedSidecars += sidecarDest to sidecarBak
+                }
+            }
+        } catch (err: Throwable) {
+            for ((dest, bak) in movedSidecars.asReversed()) {
+                runCatching { moveFileReplacing(dest, bak) }
+            }
+            throw err
+        }
+
+        moveFileReplacing(chosenMain, liveDbFile)
+        return true
+    }
+}
+
+internal fun moveFileReplacing(source: File, destination: File) {
+    try {
+        Files.move(
+            source.toPath(),
+            destination.toPath(),
+            StandardCopyOption.REPLACE_EXISTING,
+            StandardCopyOption.ATOMIC_MOVE
+        )
+    } catch (_: AtomicMoveNotSupportedException) {
+        Files.move(
+            source.toPath(),
+            destination.toPath(),
+            StandardCopyOption.REPLACE_EXISTING
+        )
+    }
+}
+
 /**
  * Coordinates cross-device offline encrypted backups and atomic full-replace restores.
  *
- * Export produces a portable unencrypted SQLite snapshot inside a temp file via
- * `sqlcipher_export`, seals it together with preferences JSON using [EncryptedBackupCodec],
- * and deletes all temp artifacts in `finally`.
+ * Export takes a consistent single-file encrypted snapshot via `VACUUM INTO ?` on the
+ * open Room database inside a non-destructive lock (zero close, zero reflection), then
+ * runs `sqlcipher_export` and [EncryptedBackupCodec] outside the DB lock and deletes
+ * all temp artifacts in `finally`.
  *
  * Restore decrypts and validates the bundle first, re-encrypts the SQLite snapshot with
- * this device's Keystore-wrapped SQLCipher passphrase, verifies SQLite integrity + schema,
- * closes Room, atomically swaps the DB file + overwrites [QrfPreferences], and reopens Room.
+ * this device's Keystore-wrapped SQLCipher passphrase, verifies SQLite integrity, schema
+ * version, required tables, and Room `identity_hash`, closes Room, atomically swaps the
+ * DB file + overwrites [QrfPreferences], and reopens Room.
  */
 class BackupManager(
     context: Context,
     private val keyManager: KeystoreKeyManager,
     private val preferences: QrfPreferences,
     private val databaseProvider: () -> QrfDatabase,
+    private val withDatabaseQuiesced: (block: () -> Unit) -> Unit,
     private val withDatabaseClosed: (block: () -> Boolean) -> Boolean
 ) {
     private val appContext: Context = context.applicationContext
     private val opMutex = Mutex()
 
+    suspend fun cleanupOrphanTempFiles() = withContext(Dispatchers.IO) {
+        opMutex.withLock {
+            cleanupOrphanTempFilesLocked()
+        }
+    }
+
     suspend fun exportBackup(passphrase: CharArray): Result<ByteArray> = withContext(Dispatchers.IO) {
         opMutex.withLock {
+            cleanupOrphanTempFilesLocked()
             val passphraseCopy = passphrase.copyOf()
             val tempDir = File(appContext.noBackupFilesDir, "qrf_backup_export_${UUID.randomUUID()}")
             var plainBytes: ByteArray? = null
+            var dbPassphrase: ByteArray? = null
             try {
                 require(passphraseCopy.isNotEmpty() && passphraseCopy.any { !it.isWhitespace() }) {
                     "Backup passphrase must not be empty"
@@ -47,23 +182,20 @@ class BackupManager(
                 check(tempDir.mkdirs()) { "Unable to create temporary export directory" }
                 QrfDatabase.ensureSqlCipherLoaded()
 
-                val liveDb = databaseProvider()
-                // Ensure the DB exists on disk and flush committed WAL frames into the main file.
-                liveDb.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(FULL)").use { it.moveToFirst() }
-
-                val liveDbFile = appContext.getDatabasePath(QrfDatabase.DATABASE_NAME)
-                check(liveDbFile.exists()) { "Encrypted database file does not exist" }
-
                 val srcCopy = File(tempDir, "src.db")
-                liveDbFile.copyTo(srcCopy, overwrite = true)
-                copySidecarIfPresent(liveDbFile, srcCopy, "-wal")
-                copySidecarIfPresent(liveDbFile, srcCopy, "-shm")
+                withDatabaseQuiesced {
+                    val writableDb = databaseProvider().openHelper.writableDatabase
+                    if (srcCopy.exists()) srcCopy.delete()
+                    writableDb.execSQL("VACUUM INTO ?", arrayOf<Any>(srcCopy.absolutePath))
+                    check(srcCopy.exists()) { "Database snapshot was not created" }
+                }
 
+                dbPassphrase = keyManager.getOrCreateDbPassphrase()
                 val plainFile = File(tempDir, "plain.db")
                 exportToPlainSqlite(
                     encryptedSrc = srcCopy,
                     plainDest = plainFile,
-                    dbPassphrase = keyManager.getOrCreateDbPassphrase()
+                    dbPassphrase = dbPassphrase
                 )
                 plainBytes = plainFile.readBytes()
 
@@ -80,6 +212,7 @@ class BackupManager(
             } finally {
                 passphraseCopy.fill('\u0000')
                 plainBytes?.fill(0)
+                dbPassphrase?.fill(0)
                 tempDir.deleteRecursively()
             }
         }
@@ -90,6 +223,7 @@ class BackupManager(
         passphrase: CharArray
     ): Result<Unit> = withContext(Dispatchers.IO) {
         opMutex.withLock {
+            cleanupOrphanTempFilesLocked()
             val passphraseCopy = passphrase.copyOf()
             val tempDir = File(appContext.noBackupFilesDir, "qrf_backup_restore_${UUID.randomUUID()}")
             val liveDbFile = appContext.getDatabasePath(QrfDatabase.DATABASE_NAME)
@@ -98,6 +232,7 @@ class BackupManager(
             val stagedEncFile = File(dbParent, "${QrfDatabase.DATABASE_NAME}.restore_${UUID.randomUUID()}.tmp")
             val backupSuffix = ".restore_bak_${UUID.randomUUID()}"
             var decryptedDbBytes: ByteArray? = null
+            var targetPassphrase: ByteArray? = null
 
             try {
                 val bundle = EncryptedBackupCodec.importAndValidate(payload, passphraseCopy).getOrThrow()
@@ -113,7 +248,7 @@ class BackupManager(
                 val plainFile = File(tempDir, "restore_plain.db")
                 plainFile.writeBytes(bundle.dbBytes)
 
-                val targetPassphrase = keyManager.getOrCreateDbPassphrase()
+                targetPassphrase = keyManager.getOrCreateDbPassphrase()
                 reencryptPlainSqlite(
                     plainSrc = plainFile,
                     encryptedDest = stagedEncFile,
@@ -129,7 +264,7 @@ class BackupManager(
                     val movedOriginals = LinkedHashMap<File, File>()
                     var swapCommitted = false
                     try {
-                        for (suffix in DB_FILE_SUFFIXES) {
+                        for (suffix in BackupTempCleaner.DB_FILE_SUFFIXES) {
                             val existing = File(dbParent, "${QrfDatabase.DATABASE_NAME}$suffix")
                             if (existing.exists()) {
                                 val backup = File(dbParent, "${QrfDatabase.DATABASE_NAME}$suffix$backupSuffix")
@@ -145,7 +280,7 @@ class BackupManager(
                         swapError = err
                         // Roll back DB files and preferences if atomic swap or prefs commit failed.
                         runCatching { liveDbFile.delete() }
-                        for (suffix in DB_FILE_SUFFIXES) {
+                        for (suffix in BackupTempCleaner.DB_FILE_SUFFIXES) {
                             runCatching { File(dbParent, "${QrfDatabase.DATABASE_NAME}$suffix").delete() }
                         }
                         for ((original, backup) in movedOriginals) {
@@ -169,11 +304,22 @@ class BackupManager(
             } finally {
                 passphraseCopy.fill('\u0000')
                 decryptedDbBytes?.fill(0)
+                targetPassphrase?.fill(0)
                 deleteSidecars(stagedEncFile)
                 runCatching { stagedEncFile.delete() }
                 tempDir.deleteRecursively()
             }
         }
+    }
+
+    private fun cleanupOrphanTempFilesLocked() {
+        val liveDbFile = appContext.getDatabasePath(QrfDatabase.DATABASE_NAME)
+        BackupTempCleaner.cleanupOrphanTempFiles(
+            noBackupFilesDir = appContext.noBackupFilesDir,
+            dbDir = liveDbFile.parentFile,
+            dbName = QrfDatabase.DATABASE_NAME,
+            withRecoveryLock = withDatabaseQuiesced
+        )
     }
 
     private fun exportToPlainSqlite(
@@ -269,15 +415,16 @@ class BackupManager(
             check(missing.isEmpty()) {
                 "Backup database is missing required tables: ${missing.sorted().joinToString()}"
             }
+
+            val identityHash = db.rawQuery(
+                "SELECT identity_hash FROM room_master_table WHERE id = 42 LIMIT 1",
+                emptyArray<String>()
+            ).use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+            BackupValidator.verifyIdentityHash(identityHash, QrfDatabase.SCHEMA_IDENTITY_HASH)
         } finally {
             db.close()
-        }
-    }
-
-    private fun copySidecarIfPresent(srcDb: File, dstDb: File, suffix: String) {
-        val sidecar = File(srcDb.absolutePath + suffix)
-        if (sidecar.exists()) {
-            sidecar.copyTo(File(dstDb.absolutePath + suffix), overwrite = true)
         }
     }
 
@@ -287,26 +434,5 @@ class BackupManager(
         }
     }
 
-    private fun moveFileReplacing(source: File, destination: File) {
-        try {
-            Files.move(
-                source.toPath(),
-                destination.toPath(),
-                StandardCopyOption.REPLACE_EXISTING,
-                StandardCopyOption.ATOMIC_MOVE
-            )
-        } catch (_: AtomicMoveNotSupportedException) {
-            Files.move(
-                source.toPath(),
-                destination.toPath(),
-                StandardCopyOption.REPLACE_EXISTING
-            )
-        }
-    }
-
     private fun escapeSqlLiteral(value: String): String = value.replace("'", "''")
-
-    private companion object {
-        val DB_FILE_SUFFIXES = listOf("", "-wal", "-shm", "-journal")
-    }
 }

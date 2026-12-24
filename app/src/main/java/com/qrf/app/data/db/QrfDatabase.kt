@@ -69,6 +69,7 @@ abstract class QrfDatabase : RoomDatabase() {
     companion object {
         const val DATABASE_NAME = "qrf_vault.db"
         const val SCHEMA_VERSION = 1
+        const val SCHEMA_IDENTITY_HASH = "bd86f5120b4708daaf31d0caf9850edd"
 
         @Volatile
         private var sqlCipherLoaded = false
