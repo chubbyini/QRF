@@ -7,7 +7,9 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Update
+import com.qrf.app.domain.model.CallDecision
 import com.qrf.app.domain.model.CallListType
+import com.qrf.app.domain.model.CallMode
 import com.qrf.app.domain.model.Lane
 import kotlinx.coroutines.flow.Flow
 
@@ -260,16 +262,43 @@ interface CallDao {
     suspend fun getEntriesByType(listType: CallListType): List<CallEntryEntity>
 
     @Query("SELECT * FROM call_entry ORDER BY listType ASC, displayName ASC, normalizedNumber ASC")
+    suspend fun getAllEntries(): List<CallEntryEntity>
+
+    @Query("SELECT * FROM call_entry ORDER BY listType ASC, displayName ASC, normalizedNumber ASC")
     fun observeEntries(): Flow<List<CallEntryEntity>>
 
     @Insert
     suspend fun insertLog(entry: CallLogEntity): Long
+
+    @Query("UPDATE call_log SET autoSmsSent = :autoSmsSent WHERE id = :id")
+    suspend fun updateLogAutoSmsSent(id: Long, autoSmsSent: Boolean)
 
     @Query(
         "SELECT * FROM call_log WHERE normalizedNumber = :normalizedNumber AND calledAt >= :sinceMs " +
             "ORDER BY calledAt DESC"
     )
     suspend fun getRecentCallsForNumber(normalizedNumber: String, sinceMs: Long): List<CallLogEntity>
+
+    @Query(
+        "SELECT calledAt FROM call_log " +
+            "WHERE normalizedNumber = :normalizedNumber " +
+            "AND calledAt >= :sinceMs " +
+            "AND NOT (callMode = :blockListMode AND decision IN (:silenced, :rejected)) " +
+            "ORDER BY calledAt DESC"
+    )
+    suspend fun getRecentNonBlockedCallTimestamps(
+        normalizedNumber: String,
+        sinceMs: Long,
+        blockListMode: CallMode = CallMode.BLOCK_LIST,
+        silenced: CallDecision = CallDecision.SILENCED,
+        rejected: CallDecision = CallDecision.REJECTED
+    ): List<Long>
+
+    @Query(
+        "SELECT MAX(calledAt) FROM call_log " +
+            "WHERE normalizedNumber = :normalizedNumber AND autoSmsSent = 1"
+    )
+    suspend fun getLastAutoSmsSentAt(normalizedNumber: String): Long?
 
     @Query("SELECT * FROM call_log ORDER BY calledAt DESC, id DESC")
     fun observeCallLog(): Flow<List<CallLogEntity>>
