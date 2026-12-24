@@ -65,6 +65,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.qrf.app.capture.NotificationHealthMonitor
 import com.qrf.app.data.db.CallEntryEntity
 import com.qrf.app.data.db.CallLogEntity
 import com.qrf.app.data.prefs.QrfPreferences
@@ -115,12 +116,16 @@ fun CallsScreen(
     var hasSendSms by remember {
         mutableStateOf(hasPermission(context, Manifest.permission.SEND_SMS))
     }
+    var hasDndAccess by remember {
+        mutableStateOf(NotificationHealthMonitor.isDndAccessGranted(context))
+    }
 
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasReadContacts = hasPermission(context, Manifest.permission.READ_CONTACTS)
                 hasSendSms = hasPermission(context, Manifest.permission.SEND_SMS)
+                hasDndAccess = NotificationHealthMonitor.isDndAccessGranted(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -269,6 +274,22 @@ fun CallsScreen(
                     readContactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
                 },
                 onToggleRejectDefault = viewModel::setDefaultRejectInsteadOfSilence
+            )
+        }
+
+        // WhatsApp call screening (WA, WA Dual, WA Biz)
+        item {
+            WhatsAppCallScreeningCard(
+                enabled = state.whatsappCallScreeningEnabled,
+                declineByDefault = state.whatsappCallDeclineByDefault,
+                hasDndAccess = hasDndAccess,
+                onToggleEnabled = viewModel::setWhatsappCallScreeningEnabled,
+                onToggleDeclineByDefault = viewModel::setWhatsappCallDeclineByDefault,
+                onOpenDndSettings = {
+                    runCatching {
+                        context.startActivity(NotificationHealthMonitor.dndAccessSettingsIntent())
+                    }
+                }
             )
         }
 
@@ -981,15 +1002,129 @@ private fun AutoSmsCard(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+private fun WhatsAppCallScreeningCard(
+    enabled: Boolean,
+    declineByDefault: Boolean,
+    hasDndAccess: Boolean,
+    onToggleEnabled: (Boolean) -> Unit,
+    onToggleDeclineByDefault: (Boolean) -> Unit,
+    onOpenDndSettings: () -> Unit
+) {
+    QrfCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "WhatsApp call screening",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = QrfColors.TextPrimary,
+                        modifier = Modifier.align(Alignment.CenterVertically)
+                    )
+                    StatusPill(
+                        text = "WA · Dual · Biz",
+                        textColor = if (enabled) QrfColors.AccentPrimary else QrfColors.TextSecondary,
+                        backgroundColor = if (enabled) QrfColors.AccentPrimaryMuted else QrfColors.SurfaceElevated,
+                        modifier = Modifier.align(Alignment.CenterVertically)
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Screens incoming WhatsApp calls using your Call Mode, Allow/Block lists (name or number), saved contacts, and Repeat-Caller Breakthrough.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = QrfColors.TextSecondary
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Switch(
+                checked = enabled,
+                onCheckedChange = onToggleEnabled,
+                colors = callSwitchColors()
+            )
+        }
+
+        if (enabled) {
+            Spacer(modifier = Modifier.height(10.dp))
+            HorizontalDivider(color = QrfColors.Border)
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Decline instead of silence",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = QrfColors.TextPrimary
+                    )
+                    Text(
+                        text = "Triggers WhatsApp's Decline button instead of temporary DND mute",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = QrfColors.TextSecondary
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Switch(
+                    checked = declineByDefault,
+                    onCheckedChange = onToggleDeclineByDefault,
+                    colors = callSwitchColors()
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                StatusPill(
+                    text = if (hasDndAccess) "DND access granted" else "DND access recommended for Silence",
+                    textColor = if (hasDndAccess) QrfColors.AccentHealthy else QrfColors.AccentWarning,
+                    backgroundColor = if (hasDndAccess) QrfColors.AccentHealthyMuted else QrfColors.AccentWarningMuted,
+                    modifier = Modifier.align(Alignment.CenterVertically)
+                )
+                if (!hasDndAccess) {
+                    TextButton(
+                        onClick = onOpenDndSettings,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.align(Alignment.CenterVertically)
+                    ) {
+                        Text("Grant", color = QrfColors.AccentPrimary, style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun ScreenedCallLogCard(entry: CallLogEntity) {
+    val isWhatsApp = entry.normalizedNumber?.startsWith("wa:") == true
+    val waBadge = if (isWhatsApp) entry.rawNumber?.takeIf { it.isNotBlank() } else null
+    val waPhone = if (isWhatsApp) {
+        entry.normalizedNumber?.substringAfter(':', "")?.substringAfter(':', "")
+            ?.takeIf { it.startsWith("+") && it != entry.contactName }
+    } else {
+        null
+    }
     val primaryLabel = entry.contactName?.takeIf { it.isNotBlank() }
+        ?: waPhone
         ?: entry.normalizedNumber
         ?: entry.rawNumber
         ?: "Private / Unknown"
-    val secondaryNumber = if (!entry.contactName.isNullOrBlank()) {
-        entry.normalizedNumber ?: entry.rawNumber
-    } else {
-        null
+    val secondaryNumber = when {
+        isWhatsApp -> waPhone
+        !entry.contactName.isNullOrBlank() -> entry.normalizedNumber ?: entry.rawNumber
+        else -> null
     }
     val (decisionLabel, decisionFg, decisionBg) = entry.decision.badgeStyle()
 
@@ -1028,6 +1163,14 @@ private fun ScreenedCallLogCard(entry: CallLogEntity) {
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            if (waBadge != null) {
+                StatusPill(
+                    text = waBadge,
+                    textColor = QrfColors.AccentPrimary,
+                    backgroundColor = QrfColors.AccentPrimaryMuted,
+                    borderColor = QrfColors.AccentPrimary.copy(alpha = 0.25f)
+                )
+            }
             StatusPill(
                 text = entry.callMode.shortLabel(),
                 textColor = QrfColors.TextSecondary,

@@ -111,7 +111,9 @@ class EncryptedBackupCodecTest {
             pinHash = "v1\$120000\$abc+123/=\$xyz==",
             edgePanelEnabled = true,
             edgePanelOnRight = false,
-            edgePanelVerticalFraction = 0.72f
+            edgePanelVerticalFraction = 0.72f,
+            whatsappCallScreeningEnabled = true,
+            whatsappCallDeclineByDefault = true
         )
 
         val json = BackupPreferencesCodec.encode(original)
@@ -122,6 +124,18 @@ class EncryptedBackupCodecTest {
         assertTrue(BackupPreferencesCodec.decode("not-json").isFailure)
         assertTrue(BackupPreferencesCodec.decode("""{"focusMode":"BOGUS"}""").isFailure)
         assertTrue(BackupPreferencesCodec.decode("""{"sitrepTime":"25:99"}""").isFailure)
+    }
+
+    @Test
+    fun `backup preferences codec decodes legacy v1 json without whatsapp call fields using false defaults`() {
+        val legacyV1Json = """{"version":1,"focusMode":"WORK_ONLY","callMode":"ALLOW_LIST_ONLY","appLockEnabled":false,"flagSecureEnabled":true,"retentionDays":30,"dismissOriginalsGlobal":false,"allowAllSavedContacts":false,"rejectInsteadOfSilenceDefault":false,"repeatCallerEnabled":true,"repeatCallerThreshold":5,"repeatCallerWindowMinutes":15,"autoSmsEnabled":false,"autoSmsTemplate":"Busy","autoSmsCooldownMinutes":30,"sitrepTime":"20:00","pinHash":null,"edgePanelEnabled":false,"edgePanelOnRight":true,"edgePanelVerticalFraction":0.35}"""
+
+        val decoded = BackupPreferencesCodec.decode(legacyV1Json)
+        assertTrue(decoded.isSuccess)
+        val settings = decoded.getOrThrow()
+        assertEquals(FocusMode.WORK_ONLY, settings.focusMode)
+        assertFalse(settings.whatsappCallScreeningEnabled)
+        assertFalse(settings.whatsappCallDeclineByDefault)
     }
 
     @Test

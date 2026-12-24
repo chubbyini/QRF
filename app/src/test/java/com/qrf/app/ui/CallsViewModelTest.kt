@@ -107,6 +107,8 @@ class CallsViewModelTest {
             assertEquals(CallMode.ALLOW_LIST_ONLY, state.callMode)
             assertFalse(state.allowAllSavedContacts)
             assertFalse(state.defaultRejectInsteadOfSilence)
+            assertFalse(state.whatsappCallScreeningEnabled)
+            assertFalse(state.whatsappCallDeclineByDefault)
             assertEquals(RepeatCallerConfig(enabled = true, thresholdCalls = 5, windowMinutes = 15), state.repeatConfig)
             assertEquals(
                 AutoSmsConfig(
@@ -149,6 +151,34 @@ class CallsViewModelTest {
             runCurrent()
             assertEquals(CallMode.BLOCK_LIST, preferences.callMode)
             assertEquals(CallMode.BLOCK_LIST, viewModel.uiState.value.callMode)
+        }
+
+    @Test
+    fun `toggling whatsapp call screening and decline default persists to preferences and updates state`() =
+        runTest(testDispatcher) {
+            val viewModel = CallsViewModel(
+                repository = repository,
+                preferences = preferences,
+                scope = backgroundScope
+            )
+            runCurrent()
+
+            assertFalse(viewModel.uiState.value.whatsappCallScreeningEnabled)
+            assertFalse(viewModel.uiState.value.whatsappCallDeclineByDefault)
+
+            viewModel.setWhatsappCallScreeningEnabled(true)
+            viewModel.setWhatsappCallDeclineByDefault(true)
+            runCurrent()
+
+            assertTrue(preferences.whatsappCallScreeningEnabled)
+            assertTrue(preferences.whatsappCallDeclineByDefault)
+            assertTrue(viewModel.uiState.value.whatsappCallScreeningEnabled)
+            assertTrue(viewModel.uiState.value.whatsappCallDeclineByDefault)
+
+            viewModel.setWhatsappCallDeclineByDefault(false)
+            runCurrent()
+            assertFalse(preferences.whatsappCallDeclineByDefault)
+            assertFalse(viewModel.uiState.value.whatsappCallDeclineByDefault)
         }
 
     @Test

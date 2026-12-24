@@ -20,6 +20,8 @@ data class CallsUiState(
     val callMode: CallMode = CallMode.ALLOW_LIST_ONLY,
     val allowAllSavedContacts: Boolean = false,
     val defaultRejectInsteadOfSilence: Boolean = false,
+    val whatsappCallScreeningEnabled: Boolean = false,
+    val whatsappCallDeclineByDefault: Boolean = false,
     val repeatConfig: RepeatCallerConfig = RepeatCallerConfig(),
     val autoSmsConfig: AutoSmsConfig = AutoSmsConfig(
         enabled = false,
@@ -73,6 +75,8 @@ class CallsViewModel(
             callMode = settings.callMode,
             allowAllSavedContacts = settings.allowAllSavedContacts,
             defaultRejectInsteadOfSilence = settings.rejectInsteadOfSilenceDefault,
+            whatsappCallScreeningEnabled = settings.whatsappCallScreeningEnabled,
+            whatsappCallDeclineByDefault = settings.whatsappCallDeclineByDefault,
             repeatConfig = settings.repeatCallerConfig,
             autoSmsConfig = settings.autoSmsConfig,
             allowEntries = entries.filter { it.listType == CallListType.ALLOW },
@@ -88,6 +92,8 @@ class CallsViewModel(
             callMode = preferences.settings.value.callMode,
             allowAllSavedContacts = preferences.settings.value.allowAllSavedContacts,
             defaultRejectInsteadOfSilence = preferences.settings.value.rejectInsteadOfSilenceDefault,
+            whatsappCallScreeningEnabled = preferences.settings.value.whatsappCallScreeningEnabled,
+            whatsappCallDeclineByDefault = preferences.settings.value.whatsappCallDeclineByDefault,
             repeatConfig = preferences.settings.value.repeatCallerConfig,
             autoSmsConfig = preferences.settings.value.autoSmsConfig
         )
@@ -103,6 +109,14 @@ class CallsViewModel(
 
     fun setDefaultRejectInsteadOfSilence(rejectInsteadOfSilence: Boolean) {
         preferences.rejectInsteadOfSilenceDefault = rejectInsteadOfSilence
+    }
+
+    fun setWhatsappCallScreeningEnabled(enabled: Boolean) {
+        preferences.whatsappCallScreeningEnabled = enabled
+    }
+
+    fun setWhatsappCallDeclineByDefault(decline: Boolean) {
+        preferences.whatsappCallDeclineByDefault = decline
     }
 
     fun updateRepeatConfig(

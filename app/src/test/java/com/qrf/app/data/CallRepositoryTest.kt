@@ -7,6 +7,8 @@ import com.qrf.app.data.prefs.PreferenceCipher
 import com.qrf.app.data.prefs.QrfPreferences
 import com.qrf.app.data.repo.CallPersistence
 import com.qrf.app.data.repo.CallRepository
+import com.qrf.app.domain.calls.WhatsAppCallDetector
+import com.qrf.app.domain.calls.WhatsAppCallInput
 import com.qrf.app.domain.model.AutoSmsConfig
 import com.qrf.app.domain.model.CallDecision
 import com.qrf.app.domain.model.CallListType
@@ -264,6 +266,38 @@ class CallRepositoryTest {
         assertEquals(CallDecision.ALLOWED_ALLOWLIST, second.result.decision)
         assertEquals(2, contactLookupCalls)
     }
+
+    @Test
+    fun `screenAndLogWhatsAppCall logs wa key and badge, matches displayName, and supports 5-in-15 breakthrough`() =
+        runTest {
+            preferences.callMode = CallMode.ALLOW_LIST_ONLY
+            preferences.whatsappCallScreeningEnabled = true
+            preferences.whatsappCallDeclineByDefault = false
+            preferences.repeatCallerConfig = RepeatCallerConfig(enabled = true, thresholdCalls = 5, windowMinutes = 15)
+
+            repository.addEntry("0801 234 5678", "Ada Obi", CallListType.ALLOW)
+            val allowedCall = WhatsAppCallDetector.detect(
+                WhatsAppCallInput("com.whatsapp.w4b", 0, "call", "ada obi", "Incoming voice call")
+            )!!
+            val allowedDecision = repository.screenAndLogWhatsAppCall(allowedCall, nowMs)
+            assertEquals(CallDecision.ALLOWED_ALLOWLIST, allowedDecision)
+            assertEquals("wa:0:ada obi", persistence.logs.last().normalizedNumber)
+            assertEquals("WA Biz", persistence.logs.last().rawNumber)
+            assertEquals("ada obi", persistence.logs.last().contactName)
+            assertFalse(persistence.logs.last().autoSmsSent)
+
+            val strangerCall = WhatsAppCallDetector.detect(
+                WhatsAppCallInput("com.whatsapp", 95, "call", "Courier", "Incoming video call")
+            )!!
+            repeat(4) { idx ->
+                val d = repository.screenAndLogWhatsAppCall(strangerCall, nowMs + (idx + 1) * 1_000L)
+                assertEquals(CallDecision.SILENCED, d)
+            }
+            val fifthDecision = repository.screenAndLogWhatsAppCall(strangerCall, nowMs + 5_000L)
+            assertEquals(CallDecision.ALLOWED_REPEAT, fifthDecision)
+            assertEquals("wa:95:courier", persistence.logs.last().normalizedNumber)
+            assertEquals("WA Dual", persistence.logs.last().rawNumber)
+        }
 
     private class FakeCallPersistence : CallPersistence {
         private var nextEntryId = 1L

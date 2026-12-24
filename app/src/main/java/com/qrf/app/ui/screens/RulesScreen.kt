@@ -556,6 +556,11 @@ fun RulesScreen(
                     runCatching {
                         context.startActivity(NotificationHealthMonitor.batteryOptimizationSettingsIntent())
                     }
+                },
+                onOpenDndSettings = {
+                    runCatching {
+                        context.startActivity(NotificationHealthMonitor.dndAccessSettingsIntent())
+                    }
                 }
             )
         }
@@ -834,7 +839,8 @@ private fun HealthCheckCard(
     onOpenListenerSettings: () -> Unit,
     onOpenAppInfo: () -> Unit,
     onRequestCallRole: () -> Unit,
-    onOpenBatterySettings: () -> Unit
+    onOpenBatterySettings: () -> Unit,
+    onOpenDndSettings: () -> Unit
 ) {
     val health = state.healthStatus
     val overallHealthy = health.allHealthy
@@ -907,6 +913,15 @@ private fun HealthCheckCard(
             badText = "Restricted",
             actionLabel = if (health.batteryExempt) "Manage" else "Allow",
             onAction = onOpenBatterySettings
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        HealthRow(
+            label = "Do Not Disturb access",
+            ok = health.dndAccessGranted,
+            okText = "Granted",
+            badText = if (state.whatsappCallScreeningEnabled) "Needed for WA Silence" else "Optional (WA Calls)",
+            actionLabel = if (health.dndAccessGranted) "Manage" else "Grant",
+            onAction = onOpenDndSettings
         )
 
         if (isAndroid13Plus && !health.listenerConnected) {

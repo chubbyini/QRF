@@ -1,5 +1,6 @@
 package com.qrf.app.capture
 
+import android.app.NotificationManager
 import android.app.role.RoleManager
 import android.content.ComponentName
 import android.content.Context
@@ -14,7 +15,8 @@ import kotlinx.coroutines.flow.asStateFlow
 data class HealthStatus(
     val listenerConnected: Boolean,
     val callScreeningHeld: Boolean,
-    val batteryExempt: Boolean
+    val batteryExempt: Boolean,
+    val dndAccessGranted: Boolean = false
 ) {
     val allHealthy: Boolean
         get() = listenerConnected && callScreeningHeld && batteryExempt
@@ -27,12 +29,14 @@ data class HealthStatus(
 class NotificationHealthMonitor internal constructor(
     private val checkListenerConnected: () -> Boolean,
     private val checkCallScreeningHeld: () -> Boolean,
-    private val checkBatteryExempt: () -> Boolean
+    private val checkBatteryExempt: () -> Boolean,
+    private val checkDndAccessGranted: () -> Boolean = { false }
 ) {
     constructor(context: Context) : this(
         checkListenerConnected = { isNotificationListenerEnabled(context.applicationContext) },
         checkCallScreeningHeld = { isCallScreeningRoleHeld(context.applicationContext) },
-        checkBatteryExempt = { isIgnoringBatteryOptimizations(context.applicationContext) }
+        checkBatteryExempt = { isIgnoringBatteryOptimizations(context.applicationContext) },
+        checkDndAccessGranted = { isDndAccessGranted(context.applicationContext) }
     )
 
     private val _status = MutableStateFlow(snapshot())
@@ -47,7 +51,8 @@ class NotificationHealthMonitor internal constructor(
     private fun snapshot(): HealthStatus = HealthStatus(
         listenerConnected = runCatching(checkListenerConnected).getOrDefault(false),
         callScreeningHeld = runCatching(checkCallScreeningHeld).getOrDefault(false),
-        batteryExempt = runCatching(checkBatteryExempt).getOrDefault(false)
+        batteryExempt = runCatching(checkBatteryExempt).getOrDefault(false),
+        dndAccessGranted = runCatching(checkDndAccessGranted).getOrDefault(false)
     )
 
     companion object {
@@ -94,5 +99,13 @@ class NotificationHealthMonitor internal constructor(
 
         fun batteryOptimizationSettingsIntent(): Intent =
             Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+
+        fun isDndAccessGranted(context: Context): Boolean {
+            val notificationManager = context.getSystemService(NotificationManager::class.java) ?: return false
+            return notificationManager.isNotificationPolicyAccessGranted
+        }
+
+        fun dndAccessSettingsIntent(): Intent =
+            Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
     }
 }
