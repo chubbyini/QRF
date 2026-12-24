@@ -238,6 +238,22 @@ object QrfIcons {
         }
     }
 
+    val MoreVert: ImageVector by lazy {
+        strokeIcon("QrfMoreVert") {
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(12f, 5.5f)
+                arcTo(1.5f, 1.5f, 0f, isMoreThanHalf = true, isPositiveArc = false, 12f, 8.5f)
+                arcTo(1.5f, 1.5f, 0f, isMoreThanHalf = true, isPositiveArc = false, 12f, 5.5f)
+                moveTo(12f, 10.5f)
+                arcTo(1.5f, 1.5f, 0f, isMoreThanHalf = true, isPositiveArc = false, 12f, 13.5f)
+                arcTo(1.5f, 1.5f, 0f, isMoreThanHalf = true, isPositiveArc = false, 12f, 10.5f)
+                moveTo(12f, 15.5f)
+                arcTo(1.5f, 1.5f, 0f, isMoreThanHalf = true, isPositiveArc = false, 12f, 18.5f)
+                arcTo(1.5f, 1.5f, 0f, isMoreThanHalf = true, isPositiveArc = false, 12f, 15.5f)
+            }
+        }
+    }
+
     private fun strokeIcon(
         name: String,
         block: ImageVector.Builder.() -> Unit

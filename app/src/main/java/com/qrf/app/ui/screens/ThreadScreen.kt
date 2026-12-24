@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import com.qrf.app.capture.InMemoryReplyCache
 import com.qrf.app.data.db.MessageEntity
 import com.qrf.app.data.repo.MessageRepository
+import com.qrf.app.data.repo.QuickThreadRuleOutcome
 import com.qrf.app.data.worker.SnoozeWorker
 import com.qrf.app.domain.model.Lane
 import com.qrf.app.domain.triage.MediaPlaceholderDetector
@@ -66,6 +67,7 @@ import com.qrf.app.ui.components.SourceAccountBadge
 import com.qrf.app.ui.components.StatusPill
 import com.qrf.app.ui.components.formatFullTimestamp
 import com.qrf.app.ui.theme.QrfColors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -100,7 +102,11 @@ fun ThreadScreen(
 
     LaunchedEffect(conversationId) {
         mutationScope.launch {
-            repository.markConversationRead(conversationId)
+            runCatching {
+                repository.markConversationRead(conversationId)
+            }.onFailure { error ->
+                if (error is CancellationException) throw error
+            }
         }
     }
 
@@ -169,7 +175,12 @@ fun ThreadScreen(
                 IconButton(
                     onClick = {
                         mutationScope.launch {
-                            repository.setConversationPinned(conv.id, !conv.pinned)
+                            runCatching {
+                                repository.setConversationPinned(conv.id, !conv.pinned)
+                            }.onFailure { error ->
+                                if (error is CancellationException) throw error
+                                statusNotice = "Unable to update pin"
+                            }
                         }
                     }
                 ) {
@@ -195,13 +206,20 @@ fun ThreadScreen(
                     FilterChip(
                         selected = selected,
                         onClick = {
-                            statusNotice = "Lane set to ${lane.name.lowercase().replaceFirstChar(Char::uppercaseChar)}"
+                            val laneLabel = lane.name.lowercase().replaceFirstChar(Char::uppercaseChar)
                             mutationScope.launch {
-                                repository.setConversationLaneOverride(
-                                    id = conv.id,
-                                    lane = lane,
-                                    overridden = true
-                                )
+                                runCatching {
+                                    repository.setConversationLaneOverride(
+                                        id = conv.id,
+                                        lane = lane,
+                                        overridden = true
+                                    )
+                                }.onSuccess {
+                                    statusNotice = "Lane set to $laneLabel"
+                                }.onFailure { error ->
+                                    if (error is CancellationException) throw error
+                                    statusNotice = "Unable to update lane"
+                                }
                             }
                         },
                         label = {
@@ -234,13 +252,19 @@ fun ThreadScreen(
                         FilterChip(
                             selected = false,
                             onClick = {
-                                statusNotice = "Returned to automatic rule triage"
                                 mutationScope.launch {
-                                    repository.setConversationLaneOverride(
-                                        id = conv.id,
-                                        lane = conv.lane,
-                                        overridden = false
-                                    )
+                                    runCatching {
+                                        repository.setConversationLaneOverride(
+                                            id = conv.id,
+                                            lane = conv.lane,
+                                            overridden = false
+                                        )
+                                    }.onSuccess {
+                                        statusNotice = "Returned to automatic rule triage"
+                                    }.onFailure { error ->
+                                        if (error is CancellationException) throw error
+                                        statusNotice = "Unable to reset lane"
+                                    }
                                 }
                             },
                             label = {
@@ -255,6 +279,89 @@ fun ThreadScreen(
                             )
                         )
                     }
+                }
+                item {
+                    FilterChip(
+                        selected = false,
+                        onClick = {
+                            mutationScope.launch {
+                                runCatching {
+                                    repository.createQuickThreadRule(
+                                        conversationId = conv.id,
+                                        lane = Lane.URGENT,
+                                        isVip = true
+                                    )
+                                }.onSuccess { outcome ->
+                                    statusNotice = when (outcome) {
+                                        QuickThreadRuleOutcome.RULE_APPLIED ->
+                                            "${conv.title} marked VIP"
+                                        QuickThreadRuleOutcome.LANE_ONLY_BLANK_TITLE ->
+                                            "Cannot make VIP without a thread title"
+                                        QuickThreadRuleOutcome.NOT_FOUND ->
+                                            "Unable to mark VIP"
+                                    }
+                                }.onFailure { error ->
+                                    if (error is CancellationException) throw error
+                                    statusNotice = "Unable to mark VIP"
+                                }
+                            }
+                        },
+                        label = {
+                            Text(
+                                text = "Make VIP",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = QrfColors.DangerSurface,
+                            labelColor = QrfColors.AccentDanger
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = false,
+                            borderColor = QrfColors.AccentDanger.copy(alpha = 0.45f)
+                        )
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = false,
+                        onClick = {
+                            mutationScope.launch {
+                                runCatching {
+                                    repository.setSourceAccountCapture(
+                                        sourceAccountId = conv.sourceAccountId,
+                                        enabled = false,
+                                        wipeHistory = false
+                                    )
+                                }.onSuccess { ok ->
+                                    statusNotice = if (ok) {
+                                        "Muted ${summary?.sourceLabel ?: "app"} (history kept)"
+                                    } else {
+                                        "Unable to mute app"
+                                    }
+                                }.onFailure { error ->
+                                    if (error is CancellationException) throw error
+                                    statusNotice = "Unable to mute app"
+                                }
+                            }
+                        },
+                        label = {
+                            Text(
+                                text = "Mute this app",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = QrfColors.SurfaceElevated,
+                            labelColor = QrfColors.TextSecondary
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = false,
+                            borderColor = QrfColors.Border
+                        )
+                    )
                 }
             }
             Spacer(modifier = Modifier.height(6.dp))
@@ -417,11 +524,17 @@ fun ThreadScreen(
             onDismiss = { showSnoozeDialog = false },
             onSelectSnoozeUntil = { untilMs ->
                 showSnoozeDialog = false
-                statusNotice = if (untilMs != null) "Conversation snoozed" else "Snooze cleared"
                 mutationScope.launch {
-                    repository.updateConversationSnooze(conv.id, untilMs)
-                    if (untilMs != null) {
-                        SnoozeWorker.schedule(appContext, conv.id, untilMs)
+                    runCatching {
+                        repository.updateConversationSnooze(conv.id, untilMs)
+                        if (untilMs != null) {
+                            SnoozeWorker.schedule(appContext, conv.id, untilMs)
+                        }
+                    }.onSuccess {
+                        statusNotice = if (untilMs != null) "Conversation snoozed" else "Snooze cleared"
+                    }.onFailure { error ->
+                        if (error is CancellationException) throw error
+                        statusNotice = "Unable to update snooze"
                     }
                 }
             }
