@@ -1,0 +1,13 @@
+.superpowers/
+.worktrees/
+.gradle/
+build/
+app/build/
+local.properties
+*.keystore
+*.jks
+.idea/
+*.iml
+captures/
+.cxx/
+.kotlin/
