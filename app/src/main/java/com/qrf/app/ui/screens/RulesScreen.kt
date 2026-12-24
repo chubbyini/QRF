@@ -74,6 +74,7 @@ import com.qrf.app.ui.components.QrfIcons
 import com.qrf.app.ui.components.StatusPill
 import com.qrf.app.ui.components.displayLabel
 import com.qrf.app.ui.edge.LazyEdgePanelService
+import com.qrf.app.ui.lock.canAuthenticateWithDevice
 import com.qrf.app.ui.theme.QrfColors
 import com.qrf.app.ui.widget.SojournerWidgetProvider
 
@@ -96,6 +97,7 @@ fun RulesScreen(
     val state by viewModel.uiState.collectAsState()
     var activeDialog by remember { mutableStateOf<RulesDialog?>(null) }
     val isAndroid13Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+    var deviceAuthAvailable by remember(context) { mutableStateOf(canAuthenticateWithDevice(context)) }
 
     val roleLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -237,11 +239,27 @@ fun RulesScreen(
                     Switch(
                         checked = state.appLockEnabled,
                         onCheckedChange = { enabled ->
+                            deviceAuthAvailable = canAuthenticateWithDevice(context)
                             viewModel.setAppLockEnabled(enabled)
                             SojournerWidgetProvider.refreshAll(context)
                         },
                         colors = qrfSwitchColors()
                     )
+                }
+                if (state.appLockEnabled && !deviceAuthAvailable && !state.pinConfigured) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = QrfColors.AccentWarningMuted,
+                        border = BorderStroke(1.dp, QrfColors.AccentWarning.copy(alpha = 0.45f))
+                    ) {
+                        Text(
+                            text = "No device screen lock or fallback PIN is configured. Set a device lock or tap Set PIN below so QRF cannot be unlocked without verification.",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = QrfColors.AccentWarning,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.height(10.dp))
                 HorizontalDivider(color = QrfColors.Border)
@@ -284,18 +302,28 @@ fun RulesScreen(
                             color = QrfColors.TextPrimary
                         )
                         Text(
-                            text = if (state.pinConfigured) "PIN configured (salted hash)" else "Optional backup if biometric is unavailable",
+                            text = when {
+                                state.isSavingPin -> "Saving PIN securely…"
+                                state.pinConfigured -> "PIN configured (salted hash)"
+                                else -> "Optional backup if biometric is unavailable"
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             color = QrfColors.TextSecondary
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         if (state.pinConfigured) {
-                            TextButton(onClick = viewModel::clearAppLockPin) {
+                            TextButton(
+                                onClick = viewModel::clearAppLockPin,
+                                enabled = !state.isSavingPin
+                            ) {
                                 Text("Clear", color = QrfColors.TextSecondary, style = MaterialTheme.typography.labelLarge)
                             }
                         }
-                        TextButton(onClick = { activeDialog = RulesDialog.PIN_SETUP }) {
+                        TextButton(
+                            onClick = { activeDialog = RulesDialog.PIN_SETUP },
+                            enabled = !state.isSavingPin
+                        ) {
                             Text(
                                 text = if (state.pinConfigured) "Change" else "Set PIN",
                                 color = QrfColors.AccentPrimary,

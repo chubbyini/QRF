@@ -186,7 +186,9 @@ class QrfAlertNotifier(
 
     private fun launchAppPendingIntent(requestCode: Int, conversationId: Long?): PendingIntent {
         val intent = Intent(appContext, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
             if (conversationId != null && conversationId > 0L) {
                 putExtra(EXTRA_CONVERSATION_ID, conversationId)
             }

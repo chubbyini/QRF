@@ -394,6 +394,68 @@ class MessageRepositoryTest {
         assertEquals(null, followup.deletedAt)
     }
 
+    @Test
+    fun `clearExpiredSnoozeForConversation clears only targeted conversation atomically`() = runTest {
+        persistence.conversations += ConversationEntity(
+            id = 1L,
+            sourceAccountId = 1L,
+            threadKey = "t1",
+            title = "One",
+            lane = Lane.WORK,
+            lastMessageAt = 1_000L,
+            snoozedUntil = 2_000L
+        )
+        persistence.conversations += ConversationEntity(
+            id = 2L,
+            sourceAccountId = 1L,
+            threadKey = "t2",
+            title = "Two",
+            lane = Lane.URGENT,
+            lastMessageAt = 1_000L,
+            snoozedUntil = 2_000L
+        )
+
+        assertTrue(repository.clearExpiredSnoozeForConversation(1L, 2_000L))
+        assertFalse(repository.clearExpiredSnoozeForConversation(1L, 2_000L))
+        assertEquals(null, persistence.conversations.first { it.id == 1L }.snoozedUntil)
+        assertEquals(2_000L, persistence.conversations.first { it.id == 2L }.snoozedUntil)
+        assertTrue(repository.clearExpiredSnoozeForConversation(2L, 2_000L))
+    }
+
+    @Test
+    fun `onDataChanged fires on markRead, laneOverride, disableWithWipe, and eraseAllHistory`() = runTest {
+        var changes = 0
+        val notifyingRepo = MessageRepository(
+            persistence = persistence,
+            preferences = preferences,
+            clockMs = { currentTimeMs },
+            onDataChanged = { changes++ }
+        )
+        val account = SourceAccountEntity(1L, "com.whatsapp", 0, "WhatsApp", "WA")
+        persistence.sourceAccounts += account
+        persistence.conversations += ConversationEntity(
+            id = 1L,
+            sourceAccountId = 1L,
+            threadKey = "t1",
+            title = "Ops",
+            lane = Lane.URGENT,
+            lastMessageAt = 1_000L,
+            unreadCount = 2
+        )
+
+        notifyingRepo.markConversationRead(1L)
+        assertEquals(1, changes)
+
+        notifyingRepo.setConversationLaneOverride(1L, Lane.WORK, true)
+        assertEquals(2, changes)
+
+        notifyingRepo.setSourceAccountCapture(account, enabled = false, wipeHistory = true)
+        assertEquals(3, changes)
+
+        notifyingRepo.eraseAllHistory()
+        assertEquals(4, changes)
+    }
+
     private class InMemoryKeyValueStore : KeyValueStore {
         private val data = mutableMapOf<String, String>()
         override fun getString(key: String): String? = data[key]
@@ -648,6 +710,15 @@ class MessageRepositoryTest {
         override suspend fun clearExpiredSnoozes(nowMs: Long): Int {
             clearedSnoozeTimes += nowMs
             return clearedSnoozesReturn
+        }
+
+        override suspend fun clearExpiredSnoozeById(id: Long, nowMs: Long): Int {
+            val index = conversations.indexOfFirst { it.id == id }
+            if (index < 0) return 0
+            val snoozed = conversations[index].snoozedUntil ?: return 0
+            if (snoozed > nowMs) return 0
+            conversations[index] = conversations[index].copy(snoozedUntil = null)
+            return 1
         }
     }
 }

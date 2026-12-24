@@ -15,6 +15,7 @@ import com.qrf.app.data.prefs.QrfPreferences
 import com.qrf.app.data.repo.CallRepository
 import com.qrf.app.data.repo.MessageRepository
 import com.qrf.app.data.security.KeystoreKeyManager
+import com.qrf.app.ui.widget.SojournerWidgetProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -44,7 +45,15 @@ class AppContainer(context: Context) {
     val alertNotifier: QrfAlertNotifier = QrfAlertNotifier(appContext, preferences)
     val notificationHealthMonitor: NotificationHealthMonitor = NotificationHealthMonitor(appContext)
     val messageRepository: MessageRepository by lazy {
-        MessageRepository(database = database, preferences = preferences)
+        MessageRepository(
+            database = database,
+            preferences = preferences,
+            onDataChanged = {
+                if (!preferences.settings.value.appLockEnabled) {
+                    SojournerWidgetProvider.refreshAll(appContext)
+                }
+            }
+        )
     }
     val smsReplyGateway: SmsReplyGateway by lazy {
         SmsReplyGateway(context = appContext, scope = backgroundScope)

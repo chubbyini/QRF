@@ -10,11 +10,14 @@ import com.qrf.app.domain.model.Lane
 import com.qrf.app.domain.model.MatchType
 import com.qrf.app.ui.lock.PinHasher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class RulesUiState(
     val captureAppCount: Int = 0,
@@ -26,6 +29,7 @@ data class RulesUiState(
     val appLockEnabled: Boolean = false,
     val flagSecureEnabled: Boolean = true,
     val pinConfigured: Boolean = false,
+    val isSavingPin: Boolean = false,
     val edgePanelEnabled: Boolean = false,
     val edgePanelOnRight: Boolean = true,
     val edgePanelVerticalFraction: Float = QrfPreferences.DEFAULT_EDGE_PANEL_VERTICAL_FRACTION,
@@ -52,12 +56,15 @@ class RulesViewModel(
     scope: CoroutineScope,
     private val mutationScope: CoroutineScope = scope
 ) {
+    private val isSavingPinFlow = MutableStateFlow(false)
+
     val uiState: StateFlow<RulesUiState> = combine(
         repository.observeSourceAccounts(),
         repository.observeTriageRules(),
         preferences.settings,
-        healthStatus
-    ) { accounts, rules, settings, health ->
+        healthStatus,
+        isSavingPinFlow
+    ) { accounts, rules, settings, health, savingPin ->
         RulesUiState(
             captureAppCount = accounts.count { it.captureEnabled },
             urgentRuleCount = rules.count { it.enabled && it.lane == Lane.URGENT },
@@ -70,6 +77,7 @@ class RulesViewModel(
             appLockEnabled = settings.appLockEnabled,
             flagSecureEnabled = settings.flagSecureEnabled,
             pinConfigured = !settings.pinHash.isNullOrBlank(),
+            isSavingPin = savingPin,
             edgePanelEnabled = settings.edgePanelEnabled,
             edgePanelOnRight = settings.edgePanelOnRight,
             edgePanelVerticalFraction = settings.edgePanelVerticalFraction,
@@ -198,8 +206,17 @@ class RulesViewModel(
 
     fun setAppLockPin(pin: String) {
         val cleaned = pin.trim()
-        if (cleaned.length >= 4 && cleaned.all(Char::isDigit)) {
-            preferences.pinHash = PinHasher.hash(cleaned)
+        if (cleaned.length < 4 || !cleaned.all(Char::isDigit) || isSavingPinFlow.value) return
+        isSavingPinFlow.value = true
+        mutationScope.launch {
+            try {
+                val hashed = withContext(Dispatchers.Default) {
+                    PinHasher.hash(cleaned)
+                }
+                preferences.pinHash = hashed
+            } finally {
+                isSavingPinFlow.value = false
+            }
         }
     }
 

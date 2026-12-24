@@ -9,6 +9,7 @@ import com.qrf.app.domain.model.FocusMode
 import com.qrf.app.domain.model.Lane
 import com.qrf.app.ui.edge.EdgePanelState
 import com.qrf.app.ui.lock.AppLockPolicy
+import com.qrf.app.ui.lock.PinAttemptTracker
 import com.qrf.app.ui.lock.PinHasher
 import com.qrf.app.ui.tile.FocusQuickSettingsTile
 import com.qrf.app.ui.widget.WidgetState
@@ -164,5 +165,38 @@ class LockPrivacyStateTest {
         assertEquals(CallMode.BLOCK_LIST, FocusQuickSettingsTile.nextCallMode(CallMode.ALLOW_LIST_ONLY))
         assertEquals(CallMode.SILENCE_ALL, FocusQuickSettingsTile.nextCallMode(CallMode.BLOCK_LIST))
         assertEquals(CallMode.ALLOW_LIST_ONLY, FocusQuickSettingsTile.nextCallMode(CallMode.SILENCE_ALL))
+    }
+
+    @Test
+    fun `PinAttemptTracker enforces 30s cooldown after 5 wrong attempts and resets after expiry or success`() {
+        val tracker = PinAttemptTracker(maxAttempts = 5, cooldownMs = 30_000L)
+        val t0 = 1_000_000L
+
+        repeat(4) { attempt ->
+            assertEquals(0L, tracker.recordFailure(t0 + attempt * 1_000L))
+            assertFalse(tracker.isLockedOut(t0 + attempt * 1_000L))
+        }
+
+        // 5th failure triggers 30s cooldown.
+        assertEquals(30_000L, tracker.recordFailure(t0 + 4_000L))
+        assertTrue(tracker.isLockedOut(t0 + 4_000L))
+        assertEquals(30_000L, tracker.remainingCooldownMs(t0 + 4_000L))
+        assertEquals(15_000L, tracker.remainingCooldownMs(t0 + 19_000L))
+
+        // Cooldown expires cleanly at +34s.
+        assertFalse(tracker.isLockedOut(t0 + 34_000L))
+        assertEquals(0L, tracker.remainingCooldownMs(t0 + 34_000L))
+
+        // Fresh failures after expiry start counting from zero again.
+        assertEquals(0L, tracker.recordFailure(t0 + 35_000L))
+        assertFalse(tracker.isLockedOut(t0 + 35_000L))
+
+        // Success clears counter immediately.
+        tracker.recordFailure(t0 + 36_000L)
+        tracker.recordFailure(t0 + 37_000L)
+        tracker.recordFailure(t0 + 38_000L)
+        tracker.reset()
+        assertEquals(0L, tracker.recordFailure(t0 + 39_000L))
+        assertFalse(tracker.isLockedOut(t0 + 39_000L))
     }
 }

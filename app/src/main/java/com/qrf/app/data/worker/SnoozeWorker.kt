@@ -24,27 +24,22 @@ class SnoozeWorker(
         val nowMs = System.currentTimeMillis()
 
         val conversationId = inputData.getLong(KEY_CONVERSATION_ID, -1L)
-        val conversationBeforeClear = if (conversationId > 0L) {
-            repository.getConversationById(conversationId)
+        if (conversationId > 0L) {
+            val conversation = repository.getConversationById(conversationId)
+            val snoozedUntil = conversation?.snoozedUntil
+            if (snoozedUntil != null && snoozedUntil > nowMs) {
+                schedule(applicationContext, conversationId, snoozedUntil, nowMs)
+                return Result.success()
+            }
+            val cleared = repository.clearExpiredSnoozeForConversation(conversationId, nowMs)
+            if (cleared && conversation != null) {
+                app.container.alertNotifier.postSnooze(
+                    conversationId = conversationId,
+                    title = conversation.title
+                )
+            }
         } else {
-            null
-        }
-        val snoozedUntilBeforeClear = conversationBeforeClear?.snoozedUntil
-        if (snoozedUntilBeforeClear != null && snoozedUntilBeforeClear > nowMs) {
-            schedule(applicationContext, conversationId, snoozedUntilBeforeClear, nowMs)
-            return Result.success()
-        }
-
-        repository.clearExpiredSnoozes(nowMs)
-
-        if (conversationBeforeClear != null &&
-            snoozedUntilBeforeClear != null &&
-            snoozedUntilBeforeClear <= nowMs
-        ) {
-            app.container.alertNotifier.postSnooze(
-                conversationId = conversationId,
-                title = conversationBeforeClear.title
-            )
+            repository.clearExpiredSnoozes(nowMs)
         }
 
         return Result.success()

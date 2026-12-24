@@ -1,5 +1,6 @@
 package com.qrf.app.ui.lock
 
+import android.content.Context
 import android.os.Build
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
@@ -13,13 +14,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -30,8 +35,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,11 +57,62 @@ import java.security.SecureRandom
 import java.util.Base64
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 object AppLockPolicy {
     fun shouldEnableFlagSecure(appLockEnabled: Boolean, flagSecureEnabled: Boolean): Boolean =
         appLockEnabled && flagSecureEnabled
 }
+
+/**
+ * In-memory wrong-PIN backoff tracker (5 failed tries → 30-second cooldown).
+ */
+class PinAttemptTracker(
+    private val maxAttempts: Int = DEFAULT_MAX_ATTEMPTS,
+    private val cooldownMs: Long = DEFAULT_COOLDOWN_MS
+) {
+    private var consecutiveFailures = 0
+    private var lockedUntilMs = 0L
+
+    @Synchronized
+    fun remainingCooldownMs(nowMs: Long): Long {
+        val remaining = (lockedUntilMs - nowMs).coerceAtLeast(0L)
+        if (remaining == 0L && lockedUntilMs > 0L) {
+            lockedUntilMs = 0L
+            consecutiveFailures = 0
+        }
+        return remaining
+    }
+
+    @Synchronized
+    fun isLockedOut(nowMs: Long): Boolean = remainingCooldownMs(nowMs) > 0L
+
+    @Synchronized
+    fun recordFailure(nowMs: Long): Long {
+        consecutiveFailures++
+        if (consecutiveFailures >= maxAttempts) {
+            lockedUntilMs = nowMs + cooldownMs
+            return cooldownMs
+        }
+        return 0L
+    }
+
+    @Synchronized
+    fun reset() {
+        consecutiveFailures = 0
+        lockedUntilMs = 0L
+    }
+
+    companion object {
+        const val DEFAULT_MAX_ATTEMPTS = 5
+        const val DEFAULT_COOLDOWN_MS = 30_000L
+    }
+}
+
+internal val sharedPinAttemptTracker = PinAttemptTracker()
 
 /**
  * Salted PBKDF2-HMAC-SHA256 PIN hasher. Uses java.util.Base64 (API 26+) so hashing
@@ -111,8 +169,8 @@ private fun allowedAuthenticators(): Int =
             BiometricManager.Authenticators.DEVICE_CREDENTIAL
     }
 
-private fun canAuthenticateWithDevice(activity: FragmentActivity): Boolean {
-    val manager = BiometricManager.from(activity)
+internal fun canAuthenticateWithDevice(context: Context): Boolean {
+    val manager = BiometricManager.from(context)
     return manager.canAuthenticate(allowedAuthenticators()) == BiometricManager.BIOMETRIC_SUCCESS
 }
 
@@ -126,6 +184,7 @@ private fun launchBiometricPrompt(
     val callback = object : BiometricPrompt.AuthenticationCallback() {
         override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
             onAuthStateChanged(false)
+            sharedPinAttemptTracker.reset()
             onError(null)
             onUnlocked()
         }
@@ -180,14 +239,28 @@ fun AppLockGate(
         return
     }
 
+    val scope = rememberCoroutineScope()
     val deviceAuthAvailable = remember(activity) { canAuthenticateWithDevice(activity) }
     val hasCustomPin = !settings.pinHash.isNullOrBlank()
     var showPinEntry by remember(hasCustomPin, deviceAuthAvailable) {
         mutableStateOf(!deviceAuthAvailable && hasCustomPin)
     }
     var pinInput by remember { mutableStateOf("") }
+    var isVerifying by remember { mutableStateOf(false) }
+    var cooldownRemainingMs by remember {
+        mutableLongStateOf(sharedPinAttemptTracker.remainingCooldownMs(System.currentTimeMillis()))
+    }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var autoPrompted by remember { mutableStateOf(false) }
+
+    LaunchedEffect(cooldownRemainingMs > 0L) {
+        while (true) {
+            val remaining = sharedPinAttemptTracker.remainingCooldownMs(System.currentTimeMillis())
+            cooldownRemainingMs = remaining
+            if (remaining <= 0L) break
+            delay(1_000L)
+        }
+    }
 
     LaunchedEffect(deviceAuthAvailable, settings.appLockEnabled) {
         if (deviceAuthAvailable && !autoPrompted) {
@@ -201,10 +274,20 @@ fun AppLockGate(
         }
     }
 
+    val isLockedOut = cooldownRemainingMs > 0L
+    val cooldownSeconds = ((cooldownRemainingMs + 999L) / 1_000L).toInt()
+    val displayedError = if (isLockedOut) {
+        "Too many wrong PIN attempts. Try again in ${cooldownSeconds}s."
+    } else {
+        errorMessage
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(QrfColors.Background)
+            .safeDrawingPadding()
+            .imePadding()
             .padding(24.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -230,14 +313,14 @@ fun AppLockGate(
                 textAlign = TextAlign.Center
             )
 
-            if (errorMessage != null) {
+            if (displayedError != null) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = QrfColors.DangerSurface,
                     border = BorderStroke(1.dp, QrfColors.AccentDanger.copy(alpha = 0.4f))
                 ) {
                     Text(
-                        text = errorMessage.orEmpty(),
+                        text = displayedError,
                         style = MaterialTheme.typography.labelMedium,
                         color = QrfColors.AccentDanger,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -253,6 +336,7 @@ fun AppLockGate(
                         pinInput = it.filter(Char::isDigit).take(12)
                         errorMessage = null
                     },
+                    enabled = !isVerifying && !isLockedOut,
                     label = { Text("QRF PIN") },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
@@ -272,23 +356,57 @@ fun AppLockGate(
                 )
                 Button(
                     onClick = {
-                        if (PinHasher.verify(pinInput, settings.pinHash)) {
-                            pinInput = ""
-                            errorMessage = null
-                            onUnlocked()
-                        } else {
-                            pinInput = ""
-                            errorMessage = "Incorrect PIN"
+                        val candidate = pinInput
+                        val storedHash = settings.pinHash
+                        val nowMs = System.currentTimeMillis()
+                        val remaining = sharedPinAttemptTracker.remainingCooldownMs(nowMs)
+                        if (remaining > 0L) {
+                            cooldownRemainingMs = remaining
+                            return@Button
+                        }
+                        if (isVerifying) return@Button
+                        isVerifying = true
+                        errorMessage = null
+                        scope.launch {
+                            val matched = try {
+                                withContext(Dispatchers.Default) {
+                                    PinHasher.verify(candidate, storedHash)
+                                }
+                            } finally {
+                                isVerifying = false
+                            }
+                            if (matched) {
+                                sharedPinAttemptTracker.reset()
+                                cooldownRemainingMs = 0L
+                                pinInput = ""
+                                errorMessage = null
+                                onUnlocked()
+                            } else {
+                                val lockedMs = sharedPinAttemptTracker.recordFailure(System.currentTimeMillis())
+                                cooldownRemainingMs = lockedMs
+                                pinInput = ""
+                                errorMessage = if (lockedMs > 0L) null else "Incorrect PIN"
+                            }
                         }
                     },
-                    enabled = pinInput.length >= 4,
+                    enabled = pinInput.length >= 4 && !isVerifying && !isLockedOut,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = QrfColors.AccentPrimary,
                         contentColor = QrfColors.Background
                     ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Unlock with PIN")
+                    if (isVerifying) {
+                        CircularProgressIndicator(
+                            color = QrfColors.Background,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Checking…")
+                    } else {
+                        Text("Unlock with PIN")
+                    }
                 }
             }
 
@@ -303,6 +421,7 @@ fun AppLockGate(
                             onError = { errorMessage = it }
                         )
                     },
+                    enabled = !isVerifying,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = QrfColors.AccentPrimary,
                         contentColor = QrfColors.Background
@@ -319,6 +438,7 @@ fun AppLockGate(
                         showPinEntry = !showPinEntry
                         errorMessage = null
                     },
+                    enabled = !isVerifying,
                     border = BorderStroke(1.dp, QrfColors.Border),
                     modifier = Modifier.fillMaxWidth()
                 ) {
