@@ -1,0 +1,98 @@
+package com.qrf.app.capture
+
+import android.app.role.RoleManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.PowerManager
+import android.provider.Settings
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+data class HealthStatus(
+    val listenerConnected: Boolean,
+    val callScreeningHeld: Boolean,
+    val batteryExempt: Boolean
+) {
+    val allHealthy: Boolean
+        get() = listenerConnected && callScreeningHeld && batteryExempt
+}
+
+/**
+ * Checks OS permissions and roles required for reliable background capture and call screening.
+ * Refresh on resume so returning from system settings immediately updates UI status.
+ */
+class NotificationHealthMonitor internal constructor(
+    private val checkListenerConnected: () -> Boolean,
+    private val checkCallScreeningHeld: () -> Boolean,
+    private val checkBatteryExempt: () -> Boolean
+) {
+    constructor(context: Context) : this(
+        checkListenerConnected = { isNotificationListenerEnabled(context.applicationContext) },
+        checkCallScreeningHeld = { isCallScreeningRoleHeld(context.applicationContext) },
+        checkBatteryExempt = { isIgnoringBatteryOptimizations(context.applicationContext) }
+    )
+
+    private val _status = MutableStateFlow(snapshot())
+    val status: StateFlow<HealthStatus> = _status.asStateFlow()
+
+    fun refresh(): HealthStatus {
+        val current = snapshot()
+        _status.value = current
+        return current
+    }
+
+    private fun snapshot(): HealthStatus = HealthStatus(
+        listenerConnected = runCatching(checkListenerConnected).getOrDefault(false),
+        callScreeningHeld = runCatching(checkCallScreeningHeld).getOrDefault(false),
+        batteryExempt = runCatching(checkBatteryExempt).getOrDefault(false)
+    )
+
+    companion object {
+        private const val ENABLED_NOTIFICATION_LISTENERS = "enabled_notification_listeners"
+
+        fun isNotificationListenerEnabled(context: Context): Boolean {
+            val raw = Settings.Secure.getString(
+                context.contentResolver,
+                ENABLED_NOTIFICATION_LISTENERS
+            ) ?: return false
+            val targetPackage = context.packageName
+            val targetClass = QrfNotificationListenerService::class.java.name
+            return raw.split(':').any { entry ->
+                val component = ComponentName.unflattenFromString(entry)
+                component != null &&
+                    component.packageName == targetPackage &&
+                    component.className == targetClass
+            }
+        }
+
+        fun isCallScreeningRoleHeld(context: Context): Boolean {
+            val roleManager = context.getSystemService(RoleManager::class.java) ?: return false
+            return roleManager.isRoleHeld(RoleManager.ROLE_CALL_SCREENING)
+        }
+
+        fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+            val powerManager = context.getSystemService(PowerManager::class.java) ?: return false
+            return powerManager.isIgnoringBatteryOptimizations(context.packageName)
+        }
+
+        fun notificationListenerSettingsIntent(): Intent =
+            Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+
+        fun appDetailsSettingsIntent(context: Context): Intent =
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", context.packageName, null)
+            }
+
+        fun requestCallScreeningRoleIntent(context: Context): Intent? {
+            val roleManager = context.getSystemService(RoleManager::class.java) ?: return null
+            if (!roleManager.isRoleAvailable(RoleManager.ROLE_CALL_SCREENING)) return null
+            return roleManager.createRequestRoleIntent(RoleManager.ROLE_CALL_SCREENING)
+        }
+
+        fun batteryOptimizationSettingsIntent(): Intent =
+            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+    }
+}

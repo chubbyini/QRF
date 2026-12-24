@@ -2,5 +2,4 @@
     <string name="app_name">QRF</string>
     <string name="notification_listener_label">QRF Notification Listener</string>
     <string name="call_screening_service_label">QRF Call Screening</string>
-    <string name="spike_listener_label">QRF Spike Listener</string>
 </resources>
