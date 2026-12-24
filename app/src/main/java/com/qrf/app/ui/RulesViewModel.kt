@@ -39,6 +39,7 @@ data class RulesUiState(
     val edgePanelVerticalFraction: Float = QrfPreferences.DEFAULT_EDGE_PANEL_VERTICAL_FRACTION,
     val focusMode: FocusMode = FocusMode.ALL,
     val dismissOriginalsGlobal: Boolean = false,
+    val whatsappCallScreeningEnabled: Boolean = false,
     val healthStatus: HealthStatus = HealthStatus(
         listenerConnected = false,
         callScreeningHeld = false,
@@ -123,6 +124,7 @@ class RulesViewModel(
             edgePanelVerticalFraction = settings.edgePanelVerticalFraction,
             focusMode = settings.focusMode,
             dismissOriginalsGlobal = settings.dismissOriginalsGlobal,
+            whatsappCallScreeningEnabled = settings.whatsappCallScreeningEnabled,
             healthStatus = health,
             sourceAccounts = accounts,
             triageRules = rules
@@ -143,6 +145,7 @@ class RulesViewModel(
             edgePanelVerticalFraction = preferences.settings.value.edgePanelVerticalFraction,
             focusMode = preferences.settings.value.focusMode,
             dismissOriginalsGlobal = preferences.settings.value.dismissOriginalsGlobal,
+            whatsappCallScreeningEnabled = preferences.settings.value.whatsappCallScreeningEnabled,
             healthStatus = healthStatus.value
         )
     )

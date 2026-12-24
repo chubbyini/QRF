@@ -3,6 +3,7 @@ package com.qrf.app.data.prefs
 import android.content.Context
 import android.content.SharedPreferences
 import com.qrf.app.data.security.KeystoreKeyManager
+import com.qrf.app.domain.calls.CountryCodeResolver
 import com.qrf.app.domain.model.AutoSmsConfig
 import com.qrf.app.domain.model.CallMode
 import com.qrf.app.domain.model.FocusMode
@@ -54,7 +55,12 @@ data class QrfSettings(
     val pinHash: String? = null,
     val edgePanelEnabled: Boolean = false,
     val edgePanelOnRight: Boolean = true,
-    val edgePanelVerticalFraction: Float = QrfPreferences.DEFAULT_EDGE_PANEL_VERTICAL_FRACTION
+    val edgePanelVerticalFraction: Float = QrfPreferences.DEFAULT_EDGE_PANEL_VERTICAL_FRACTION,
+    val whatsappCallScreeningEnabled: Boolean = false,
+    val whatsappCallDeclineByDefault: Boolean = false,
+    val defaultCountryCode: String = "",
+    val lastBackupExportAtMs: Long = 0L,
+    val lastBackupReminderAtMs: Long = 0L
 )
 
 /**
@@ -198,6 +204,48 @@ class QrfPreferences internal constructor(
             }
         }
 
+    var whatsappCallScreeningEnabled: Boolean
+        get() = _settings.value.whatsappCallScreeningEnabled
+        set(value) = updateSettings(mapOf(KEY_WHATSAPP_CALL_SCREENING_ENABLED to value.toString())) {
+            it.copy(whatsappCallScreeningEnabled = value)
+        }
+
+    var whatsappCallDeclineByDefault: Boolean
+        get() = _settings.value.whatsappCallDeclineByDefault
+        set(value) = updateSettings(mapOf(KEY_WHATSAPP_CALL_DECLINE_BY_DEFAULT to value.toString())) {
+            it.copy(whatsappCallDeclineByDefault = value)
+        }
+
+    var defaultCountryCode: String
+        get() = _settings.value.defaultCountryCode
+        set(value) {
+            val normalized = CountryCodeResolver.normalizeOverrideInput(value)
+            require(normalized != null) {
+                "defaultCountryCode must be blank (auto) or + followed by 1-3 digits, got: $value"
+            }
+            updateSettings(mapOf(KEY_DEFAULT_COUNTRY_CODE to normalized)) {
+                it.copy(defaultCountryCode = normalized)
+            }
+        }
+
+    var lastBackupExportAtMs: Long
+        get() = _settings.value.lastBackupExportAtMs
+        set(value) {
+            require(value >= 0L) { "lastBackupExportAtMs must be non-negative" }
+            updateSettings(mapOf(KEY_LAST_BACKUP_EXPORT_AT_MS to value.toString())) {
+                it.copy(lastBackupExportAtMs = value)
+            }
+        }
+
+    var lastBackupReminderAtMs: Long
+        get() = _settings.value.lastBackupReminderAtMs
+        set(value) {
+            require(value >= 0L) { "lastBackupReminderAtMs must be non-negative" }
+            updateSettings(mapOf(KEY_LAST_BACKUP_REMINDER_AT_MS to value.toString())) {
+                it.copy(lastBackupReminderAtMs = value)
+            }
+        }
+
     fun replaceSettings(next: QrfSettings) {
         require(next.retentionDays >= 1) { "retentionDays must be at least 1" }
         require(next.repeatCallerConfig.thresholdCalls >= 1) { "thresholdCalls must be at least 1" }
@@ -206,12 +254,21 @@ class QrfPreferences internal constructor(
         require(isValidSitrepTime(next.sitrepTime)) {
             "sitrepTime must use 24-hour HH:mm format, got: ${next.sitrepTime}"
         }
+        val normalizedCountryCode = CountryCodeResolver.normalizeOverrideInput(next.defaultCountryCode)
+        require(normalizedCountryCode != null) {
+            "defaultCountryCode must be blank (auto) or + followed by 1-3 digits, got: ${next.defaultCountryCode}"
+        }
         val clampedFraction = if (next.edgePanelVerticalFraction.isFinite()) {
             next.edgePanelVerticalFraction.coerceIn(0f, 1f)
         } else {
             DEFAULT_EDGE_PANEL_VERTICAL_FRACTION
         }
-        val normalized = next.copy(edgePanelVerticalFraction = clampedFraction)
+        require(next.lastBackupExportAtMs >= 0L) { "lastBackupExportAtMs must be non-negative" }
+        require(next.lastBackupReminderAtMs >= 0L) { "lastBackupReminderAtMs must be non-negative" }
+        val normalized = next.copy(
+            edgePanelVerticalFraction = clampedFraction,
+            defaultCountryCode = normalizedCountryCode
+        )
         updateSettings(
             mapOf(
                 KEY_FOCUS_MODE to normalized.focusMode.name,
@@ -232,7 +289,12 @@ class QrfPreferences internal constructor(
                 KEY_PIN_HASH to normalized.pinHash,
                 KEY_EDGE_PANEL_ENABLED to normalized.edgePanelEnabled.toString(),
                 KEY_EDGE_PANEL_ON_RIGHT to normalized.edgePanelOnRight.toString(),
-                KEY_EDGE_PANEL_VERTICAL_FRACTION to normalized.edgePanelVerticalFraction.toString()
+                KEY_EDGE_PANEL_VERTICAL_FRACTION to normalized.edgePanelVerticalFraction.toString(),
+                KEY_WHATSAPP_CALL_SCREENING_ENABLED to normalized.whatsappCallScreeningEnabled.toString(),
+                KEY_WHATSAPP_CALL_DECLINE_BY_DEFAULT to normalized.whatsappCallDeclineByDefault.toString(),
+                KEY_DEFAULT_COUNTRY_CODE to normalized.defaultCountryCode,
+                KEY_LAST_BACKUP_EXPORT_AT_MS to normalized.lastBackupExportAtMs.toString(),
+                KEY_LAST_BACKUP_REMINDER_AT_MS to normalized.lastBackupReminderAtMs.toString()
             )
         ) { normalized }
     }
@@ -264,7 +326,14 @@ class QrfPreferences internal constructor(
             edgePanelVerticalFraction = readFloat(
                 KEY_EDGE_PANEL_VERTICAL_FRACTION,
                 DEFAULT_EDGE_PANEL_VERTICAL_FRACTION
-            ).coerceIn(0f, 1f)
+            ).coerceIn(0f, 1f),
+            whatsappCallScreeningEnabled = readBoolean(KEY_WHATSAPP_CALL_SCREENING_ENABLED, false),
+            whatsappCallDeclineByDefault = readBoolean(KEY_WHATSAPP_CALL_DECLINE_BY_DEFAULT, false),
+            defaultCountryCode = readString(KEY_DEFAULT_COUNTRY_CODE)
+                ?.let(CountryCodeResolver::normalizeOverrideInput)
+                ?: "",
+            lastBackupExportAtMs = readLong(KEY_LAST_BACKUP_EXPORT_AT_MS, 0L).coerceAtLeast(0L),
+            lastBackupReminderAtMs = readLong(KEY_LAST_BACKUP_REMINDER_AT_MS, 0L).coerceAtLeast(0L)
         )
     }
 
@@ -281,6 +350,9 @@ class QrfPreferences internal constructor(
 
     private fun readInt(key: String, default: Int): Int =
         readString(key)?.toIntOrNull() ?: default
+
+    private fun readLong(key: String, default: Long): Long =
+        readString(key)?.toLongOrNull() ?: default
 
     private fun readFloat(key: String, default: Float): Float =
         readString(key)?.toFloatOrNull() ?: default
@@ -333,5 +405,10 @@ class QrfPreferences internal constructor(
         private const val KEY_EDGE_PANEL_ENABLED = "edge_panel_enabled"
         private const val KEY_EDGE_PANEL_ON_RIGHT = "edge_panel_on_right"
         private const val KEY_EDGE_PANEL_VERTICAL_FRACTION = "edge_panel_vertical_fraction"
+        private const val KEY_WHATSAPP_CALL_SCREENING_ENABLED = "whatsapp_call_screening_enabled"
+        private const val KEY_WHATSAPP_CALL_DECLINE_BY_DEFAULT = "whatsapp_call_decline_by_default"
+        private const val KEY_DEFAULT_COUNTRY_CODE = "default_country_code"
+        private const val KEY_LAST_BACKUP_EXPORT_AT_MS = "last_backup_export_at_ms"
+        private const val KEY_LAST_BACKUP_REMINDER_AT_MS = "last_backup_reminder_at_ms"
     }
 }

@@ -58,6 +58,10 @@ _Avoid_: Bypass, emergency ring
 An automatic text reply sent when a call is silenced or rejected, subject to cooldown and exclusions.
 _Avoid_: Auto-reply, canned text
 
+**WhatsApp Call Screening**:
+Screening incoming WhatsApp voice and video calls across Main WhatsApp, Dual WhatsApp, and WhatsApp Business using either Silence mode (canceling the incoming ring) or Decline mode (rejecting the call), subject to the active Call Mode and Repeat-Caller Breakthrough.
+_Avoid_: VoIP blocker, call hook
+
 ## Access & Privacy
 
 **Edge Panel**:

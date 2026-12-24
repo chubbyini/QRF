@@ -2,6 +2,7 @@ package com.qrf.app.data.security
 
 import com.qrf.app.data.prefs.QrfPreferences
 import com.qrf.app.data.prefs.QrfSettings
+import com.qrf.app.domain.calls.CountryCodeResolver
 import com.qrf.app.domain.model.AutoSmsConfig
 import com.qrf.app.domain.model.CallMode
 import com.qrf.app.domain.model.FocusMode
@@ -270,7 +271,12 @@ object BackupPreferencesCodec {
         appendNullableStringField("pinHash", settings.pinHash); append(',')
         appendField("edgePanelEnabled", settings.edgePanelEnabled); append(',')
         appendField("edgePanelOnRight", settings.edgePanelOnRight); append(',')
-        appendField("edgePanelVerticalFraction", settings.edgePanelVerticalFraction)
+        appendField("edgePanelVerticalFraction", settings.edgePanelVerticalFraction); append(',')
+        appendField("whatsappCallScreeningEnabled", settings.whatsappCallScreeningEnabled); append(',')
+        appendField("whatsappCallDeclineByDefault", settings.whatsappCallDeclineByDefault); append(',')
+        appendStringField("defaultCountryCode", settings.defaultCountryCode); append(',')
+        appendField("lastBackupExportAtMs", settings.lastBackupExportAtMs); append(',')
+        appendField("lastBackupReminderAtMs", settings.lastBackupReminderAtMs)
         append('}')
     }
 
@@ -306,6 +312,16 @@ object BackupPreferencesCodec {
         val edgeFractionRaw = map.optionalFloat("edgePanelVerticalFraction") ?: defaults.edgePanelVerticalFraction
         require(edgeFractionRaw.isFinite()) { "edgePanelVerticalFraction must be finite" }
 
+        val defaultCountryCodeRaw = map.optionalString("defaultCountryCode") ?: defaults.defaultCountryCode
+        val defaultCountryCode = CountryCodeResolver.normalizeOverrideInput(defaultCountryCodeRaw)
+            ?: error("Invalid defaultCountryCode: $defaultCountryCodeRaw")
+
+        val lastBackupExportAtMs = map.optionalLong("lastBackupExportAtMs") ?: defaults.lastBackupExportAtMs
+        require(lastBackupExportAtMs >= 0L) { "lastBackupExportAtMs must be non-negative" }
+
+        val lastBackupReminderAtMs = map.optionalLong("lastBackupReminderAtMs") ?: defaults.lastBackupReminderAtMs
+        require(lastBackupReminderAtMs >= 0L) { "lastBackupReminderAtMs must be non-negative" }
+
         QrfSettings(
             focusMode = focusMode,
             callMode = callMode,
@@ -330,7 +346,14 @@ object BackupPreferencesCodec {
             pinHash = map.optionalNullableString("pinHash", defaults.pinHash),
             edgePanelEnabled = map.optionalBoolean("edgePanelEnabled") ?: defaults.edgePanelEnabled,
             edgePanelOnRight = map.optionalBoolean("edgePanelOnRight") ?: defaults.edgePanelOnRight,
-            edgePanelVerticalFraction = edgeFractionRaw.coerceIn(0f, 1f)
+            edgePanelVerticalFraction = edgeFractionRaw.coerceIn(0f, 1f),
+            whatsappCallScreeningEnabled = map.optionalBoolean("whatsappCallScreeningEnabled")
+                ?: defaults.whatsappCallScreeningEnabled,
+            whatsappCallDeclineByDefault = map.optionalBoolean("whatsappCallDeclineByDefault")
+                ?: defaults.whatsappCallDeclineByDefault,
+            defaultCountryCode = defaultCountryCode,
+            lastBackupExportAtMs = lastBackupExportAtMs,
+            lastBackupReminderAtMs = lastBackupReminderAtMs
         )
     }
 
@@ -347,6 +370,12 @@ object BackupPreferencesCodec {
     }
 
     private fun StringBuilder.appendField(key: String, value: Int) {
+        appendJsonString(key)
+        append(':')
+        append(value)
+    }
+
+    private fun StringBuilder.appendField(key: String, value: Long) {
         appendJsonString(key)
         append(':')
         append(value)
@@ -417,6 +446,17 @@ object BackupPreferencesCodec {
             "Expected integer for '$key'"
         }
         return asDouble.toInt()
+    }
+
+    private fun Map<String, Any?>.optionalLong(key: String): Long? {
+        if (!containsKey(key)) return null
+        val value = this[key]
+        require(value is Number) { "Expected integer for '$key'" }
+        val asDouble = value.toDouble()
+        require(asDouble.isFinite() && asDouble % 1.0 == 0.0 && asDouble in -9_007_199_254_740_991.0..9_007_199_254_740_991.0) {
+            "Expected integer for '$key'"
+        }
+        return asDouble.toLong()
     }
 
     private fun Map<String, Any?>.optionalFloat(key: String): Float? {

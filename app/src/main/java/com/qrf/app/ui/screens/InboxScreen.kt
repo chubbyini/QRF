@@ -3,6 +3,7 @@ package com.qrf.app.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -19,6 +20,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -43,10 +46,12 @@ import androidx.compose.ui.unit.dp
 import com.qrf.app.data.db.ConversationSummary
 import com.qrf.app.data.prefs.QrfPreferences
 import com.qrf.app.data.repo.MessageRepository
+import com.qrf.app.data.repo.QuickThreadRuleOutcome
 import com.qrf.app.data.worker.SitrepSummary
 import com.qrf.app.data.worker.SnoozeWorker
 import com.qrf.app.domain.model.FocusMode
 import com.qrf.app.domain.model.Lane
+import com.qrf.app.domain.triage.MediaPlaceholderDetector
 import com.qrf.app.ui.components.EmptyStateCard
 import com.qrf.app.ui.components.LaneBadge
 import com.qrf.app.ui.components.QrfCard
@@ -58,6 +63,7 @@ import com.qrf.app.ui.components.formatFullTimestamp
 import com.qrf.app.ui.components.formatTimestamp
 import com.qrf.app.ui.components.nextMode
 import com.qrf.app.ui.theme.QrfColors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import java.util.Calendar
@@ -85,6 +91,7 @@ fun InboxScreen(
     val settings by preferences.settings.collectAsState()
     var selectedFilter by rememberSaveable { mutableStateOf(InboxFilter.ALL) }
     var snoozeTarget by remember { mutableStateOf<ConversationSummary?>(null) }
+    var statusNotice by remember { mutableStateOf<String?>(null) }
 
     val nowMs = System.currentTimeMillis()
     val filtered = remember(conversations, selectedFilter) {
@@ -169,6 +176,38 @@ fun InboxScreen(
 
         Spacer(modifier = Modifier.height(12.dp))
 
+        statusNotice?.let { notice ->
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp),
+                shape = RoundedCornerShape(10.dp),
+                color = QrfColors.AccentHealthyMuted,
+                border = BorderStroke(1.dp, QrfColors.AccentHealthy.copy(alpha = 0.4f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = notice,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = QrfColors.AccentHealthy,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        imageVector = QrfIcons.Close,
+                        contentDescription = "Dismiss",
+                        tint = QrfColors.AccentHealthy,
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clickable { statusNotice = null }
+                    )
+                }
+            }
+        }
+
         if (latestSitrep != null) {
             DailySitrepCard(
                 summary = latestSitrep,
@@ -206,13 +245,85 @@ fun InboxScreen(
                         onClick = { onOpenThread(summary.conversation.id) },
                         onTogglePin = {
                             mutationScope.launch {
-                                repository.setConversationPinned(
-                                    summary.conversation.id,
-                                    !summary.conversation.pinned
-                                )
+                                runCatching {
+                                    repository.setConversationPinned(
+                                        summary.conversation.id,
+                                        !summary.conversation.pinned
+                                    )
+                                }.onFailure { error ->
+                                    if (error is CancellationException) throw error
+                                    statusNotice = "Unable to update pin"
+                                }
                             }
                         },
-                        onSnoozeClick = { snoozeTarget = summary }
+                        onSnoozeClick = { snoozeTarget = summary },
+                        onAlwaysLane = { lane ->
+                            mutationScope.launch {
+                                val laneName = lane.name.lowercase().replaceFirstChar(Char::uppercaseChar)
+                                runCatching {
+                                    repository.createQuickThreadRule(
+                                        conversationId = summary.conversation.id,
+                                        lane = lane,
+                                        isVip = false
+                                    )
+                                }.onSuccess { outcome ->
+                                    statusNotice = when (outcome) {
+                                        QuickThreadRuleOutcome.RULE_APPLIED ->
+                                            "Always $laneName for ${summary.conversation.title}"
+                                        QuickThreadRuleOutcome.LANE_ONLY_BLANK_TITLE ->
+                                            "Moved to $laneName (no title for rule)"
+                                        QuickThreadRuleOutcome.NOT_FOUND ->
+                                            "Unable to update rule"
+                                    }
+                                }.onFailure { error ->
+                                    if (error is CancellationException) throw error
+                                    statusNotice = "Unable to update rule"
+                                }
+                            }
+                        },
+                        onMakeVip = {
+                            mutationScope.launch {
+                                runCatching {
+                                    repository.createQuickThreadRule(
+                                        conversationId = summary.conversation.id,
+                                        lane = Lane.URGENT,
+                                        isVip = true
+                                    )
+                                }.onSuccess { outcome ->
+                                    statusNotice = when (outcome) {
+                                        QuickThreadRuleOutcome.RULE_APPLIED ->
+                                            "${summary.conversation.title} marked VIP"
+                                        QuickThreadRuleOutcome.LANE_ONLY_BLANK_TITLE ->
+                                            "Cannot make VIP without a thread title"
+                                        QuickThreadRuleOutcome.NOT_FOUND ->
+                                            "Unable to mark VIP"
+                                    }
+                                }.onFailure { error ->
+                                    if (error is CancellationException) throw error
+                                    statusNotice = "Unable to mark VIP"
+                                }
+                            }
+                        },
+                        onMuteApp = {
+                            mutationScope.launch {
+                                runCatching {
+                                    repository.setSourceAccountCapture(
+                                        sourceAccountId = summary.conversation.sourceAccountId,
+                                        enabled = false,
+                                        wipeHistory = false
+                                    )
+                                }.onSuccess { ok ->
+                                    statusNotice = if (ok) {
+                                        "Muted ${summary.sourceLabel} (history kept)"
+                                    } else {
+                                        "Unable to mute app"
+                                    }
+                                }.onFailure { error ->
+                                    if (error is CancellationException) throw error
+                                    statusNotice = "Unable to mute app"
+                                }
+                            }
+                        }
                     )
                 }
             }
@@ -228,9 +339,14 @@ fun InboxScreen(
             onSelectSnoozeUntil = { untilMs ->
                 snoozeTarget = null
                 mutationScope.launch {
-                    repository.updateConversationSnooze(target.conversation.id, untilMs)
-                    if (untilMs != null) {
-                        SnoozeWorker.schedule(appContext, target.conversation.id, untilMs)
+                    runCatching {
+                        repository.updateConversationSnooze(target.conversation.id, untilMs)
+                        if (untilMs != null) {
+                            SnoozeWorker.schedule(appContext, target.conversation.id, untilMs)
+                        }
+                    }.onFailure { error ->
+                        if (error is CancellationException) throw error
+                        statusNotice = "Unable to update snooze"
                     }
                 }
             }
@@ -351,11 +467,18 @@ private fun ConversationCard(
     nowMs: Long,
     onClick: () -> Unit,
     onTogglePin: () -> Unit,
-    onSnoozeClick: () -> Unit
+    onSnoozeClick: () -> Unit,
+    onAlwaysLane: (Lane) -> Unit,
+    onMakeVip: () -> Unit,
+    onMuteApp: () -> Unit
 ) {
+    var quickMenuExpanded by remember { mutableStateOf(false) }
     val conv = summary.conversation
     val isSnoozed = conv.snoozedUntil != null && conv.snoozedUntil > nowMs
     val showUrgentOverlay = !conv.laneOverridden && summary.hasUrgentMessage && conv.lane != Lane.URGENT
+    val mediaTags = remember(summary.lastMessageText) {
+        MediaPlaceholderDetector.detect(summary.lastMessageText)
+    }
     val borderColor = when {
         conv.lane == Lane.URGENT || showUrgentOverlay -> QrfColors.AccentDanger.copy(alpha = 0.45f)
         conv.pinned -> QrfColors.AccentPrimary.copy(alpha = 0.5f)
@@ -445,6 +568,14 @@ private fun ConversationCard(
                         backgroundColor = QrfColors.AccentWarningMuted
                     )
                 }
+                mediaTags.forEach { tag ->
+                    StatusPill(
+                        text = tag.label,
+                        textColor = QrfColors.TextSecondary,
+                        backgroundColor = QrfColors.SurfaceElevated,
+                        borderColor = QrfColors.Border
+                    )
+                }
                 if (summary.hasDeleted) {
                     StatusPill(
                         text = "Deleted",
@@ -483,6 +614,59 @@ private fun ConversationCard(
                         tint = if (conv.pinned) QrfColors.AccentPrimary else QrfColors.TextSecondary,
                         modifier = Modifier.size(18.dp)
                     )
+                }
+                Box {
+                    IconButton(
+                        onClick = { quickMenuExpanded = true },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            imageVector = QrfIcons.MoreVert,
+                            contentDescription = "Quick actions",
+                            tint = QrfColors.TextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = quickMenuExpanded,
+                        onDismissRequest = { quickMenuExpanded = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Always Urgent") },
+                            onClick = {
+                                quickMenuExpanded = false
+                                onAlwaysLane(Lane.URGENT)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Always Work") },
+                            onClick = {
+                                quickMenuExpanded = false
+                                onAlwaysLane(Lane.WORK)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Always Noise") },
+                            onClick = {
+                                quickMenuExpanded = false
+                                onAlwaysLane(Lane.NOISE)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Make VIP") },
+                            onClick = {
+                                quickMenuExpanded = false
+                                onMakeVip()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Mute this app") },
+                            onClick = {
+                                quickMenuExpanded = false
+                                onMuteApp()
+                            }
+                        )
+                    }
                 }
             }
         }

@@ -327,6 +327,9 @@ class RulesViewModelTest {
         override suspend fun getSourceAccount(packageName: String, profileId: Int): SourceAccountEntity? =
             accountsFlow.value.firstOrNull { it.packageName == packageName && it.profileId == profileId }
 
+        override suspend fun getSourceAccountById(id: Long): SourceAccountEntity? =
+            accountsFlow.value.firstOrNull { it.id == id }
+
         override suspend fun upsertSourceAccountAndGet(
             packageName: String,
             profileId: Int,
@@ -423,6 +426,8 @@ class RulesViewModelTest {
             lane: Lane?,
             deletedOnly: Boolean
         ): Flow<List<MessageWithThread>> = flowOf(emptyList())
+
+        override suspend fun getOldestMessageSentAtMs(): Long? = null
 
         override suspend fun deleteMessagesOlderThan(cutoffMs: Long): Int = 0
 

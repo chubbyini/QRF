@@ -168,7 +168,10 @@ class BackupManager(
         }
     }
 
-    suspend fun exportBackup(passphrase: CharArray): Result<ByteArray> = withContext(Dispatchers.IO) {
+    suspend fun exportBackup(
+        passphrase: CharArray,
+        exportTimestampMs: Long = System.currentTimeMillis()
+    ): Result<ByteArray> = withContext(Dispatchers.IO) {
         opMutex.withLock {
             cleanupOrphanTempFilesLocked()
             val passphraseCopy = passphrase.copyOf()
@@ -199,14 +202,15 @@ class BackupManager(
                 )
                 plainBytes = plainFile.readBytes()
 
-                val prefsJson = BackupPreferencesCodec.encode(preferences.settings.value)
-                Result.success(
-                    EncryptedBackupCodec.export(
-                        dbBytes = plainBytes,
-                        prefsJson = prefsJson,
-                        passphrase = passphraseCopy
-                    )
+                val prefsJson = BackupPreferencesCodec.encode(
+                    preferences.settings.value.copy(lastBackupExportAtMs = exportTimestampMs)
                 )
+                val exported = EncryptedBackupCodec.export(
+                    dbBytes = plainBytes,
+                    prefsJson = prefsJson,
+                    passphrase = passphraseCopy
+                )
+                Result.success(exported)
             } catch (t: Throwable) {
                 Result.failure(t)
             } finally {
@@ -216,6 +220,10 @@ class BackupManager(
                 tempDir.deleteRecursively()
             }
         }
+    }
+
+    fun markBackupExported(timestampMs: Long) {
+        preferences.lastBackupExportAtMs = timestampMs
     }
 
     suspend fun restoreBackup(

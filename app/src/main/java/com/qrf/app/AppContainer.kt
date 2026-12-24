@@ -5,6 +5,7 @@ import com.qrf.app.capture.InMemoryReplyCache
 import com.qrf.app.capture.NotificationHealthMonitor
 import com.qrf.app.capture.QrfAlertNotifier
 import com.qrf.app.capture.SmsReplyGateway
+import com.qrf.app.capture.WhatsAppCallSilencer
 import com.qrf.app.data.db.CallDao
 import com.qrf.app.data.db.ConversationDao
 import com.qrf.app.data.db.MessageDao
@@ -101,6 +102,9 @@ class AppContainer(context: Context) {
     val messageRepository: MessageRepository get() = currentDbGraph().messageRepository
     val smsReplyGateway: SmsReplyGateway by lazy {
         SmsReplyGateway(context = appContext, scope = backgroundScope)
+    }
+    val whatsAppCallSilencer: WhatsAppCallSilencer by lazy {
+        WhatsAppCallSilencer(context = appContext, scope = backgroundScope)
     }
     val callRepository: CallRepository get() = currentDbGraph().callRepository
 

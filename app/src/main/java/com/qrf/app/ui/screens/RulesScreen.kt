@@ -68,6 +68,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.qrf.app.capture.NotificationHealthMonitor
+import com.qrf.app.capture.QrfAlertNotifier
 import com.qrf.app.data.db.SourceAccountEntity
 import com.qrf.app.data.db.TriageRuleEntity
 import com.qrf.app.data.prefs.QrfPreferences
@@ -556,6 +557,11 @@ fun RulesScreen(
                     runCatching {
                         context.startActivity(NotificationHealthMonitor.batteryOptimizationSettingsIntent())
                     }
+                },
+                onOpenDndSettings = {
+                    runCatching {
+                        context.startActivity(NotificationHealthMonitor.dndAccessSettingsIntent())
+                    }
                 }
             )
         }
@@ -691,7 +697,8 @@ fun RulesScreen(
                 val manager = backupManager ?: return@BackupExportDialog
                 if (targetUri == null) return@BackupExportDialog
                 viewModel.runBackupExport(passphrase.toCharArray()) { chars ->
-                    val bytesResult = manager.exportBackup(chars)
+                    val exportAtMs = System.currentTimeMillis()
+                    val bytesResult = manager.exportBackup(chars, exportAtMs)
                     if (bytesResult.isFailure) {
                         return@runBackupExport Result.failure(
                             bytesResult.exceptionOrNull() ?: IllegalStateException("Export failed")
@@ -705,6 +712,7 @@ fun RulesScreen(
                                 out.flush()
                             } ?: error("Unable to open destination file for writing")
                         }
+                        manager.markBackupExported(exportAtMs)
                         "Encrypted backup saved (${bytes.size / 1024} KB)."
                     }
                 }
@@ -834,7 +842,8 @@ private fun HealthCheckCard(
     onOpenListenerSettings: () -> Unit,
     onOpenAppInfo: () -> Unit,
     onRequestCallRole: () -> Unit,
-    onOpenBatterySettings: () -> Unit
+    onOpenBatterySettings: () -> Unit,
+    onOpenDndSettings: () -> Unit
 ) {
     val health = state.healthStatus
     val overallHealthy = health.allHealthy
@@ -907,6 +916,15 @@ private fun HealthCheckCard(
             badText = "Restricted",
             actionLabel = if (health.batteryExempt) "Manage" else "Allow",
             onAction = onOpenBatterySettings
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        HealthRow(
+            label = "Do Not Disturb access",
+            ok = health.dndAccessGranted,
+            okText = "Granted",
+            badText = if (state.whatsappCallScreeningEnabled) "Needed for WA Silence" else "Optional (WA Calls)",
+            actionLabel = if (health.dndAccessGranted) "Manage" else "Grant",
+            onAction = onOpenDndSettings
         )
 
         if (isAndroid13Plus && !health.listenerConnected) {
@@ -1276,6 +1294,7 @@ private fun TriageRulesDialog(
     }
     var pattern by remember { mutableStateOf("") }
     var isVip by remember { mutableStateOf(lane == Lane.URGENT) }
+    val context = LocalContext.current
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1437,6 +1456,30 @@ private fun TriageRulesDialog(
                             checked = isVip,
                             onCheckedChange = { isVip = it },
                             colors = qrfSwitchColors()
+                        )
+                    }
+                }
+
+                if (lane == Lane.URGENT || isVip) {
+                    OutlinedButton(
+                        onClick = {
+                            val channelIntent = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                putExtra(Settings.EXTRA_CHANNEL_ID, QrfAlertNotifier.CHANNEL_VIP_ALERTS)
+                            }
+                            val launched = runCatching { context.startActivity(channelIntent) }.isSuccess
+                            if (!launched) {
+                                val appIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                }
+                                runCatching { context.startActivity(appIntent) }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "VIP alert sound & vibration",
+                            color = QrfColors.AccentPrimary
                         )
                     }
                 }

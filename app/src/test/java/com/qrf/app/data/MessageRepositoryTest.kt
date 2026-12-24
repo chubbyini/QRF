@@ -456,6 +456,228 @@ class MessageRepositoryTest {
         assertEquals(4, changes)
     }
 
+    @Test
+    fun `createQuickThreadRule creates SENDER_OR_TITLE rule, overrides lane atomically, and skips duplicates`() = runTest {
+        var changes = 0
+        val notifyingRepo = MessageRepository(
+            persistence = persistence,
+            preferences = preferences,
+            clockMs = { currentTimeMs },
+            onDataChanged = { changes++ }
+        )
+        val account = SourceAccountEntity(1L, "com.whatsapp", 0, "WhatsApp", "WA")
+        persistence.sourceAccounts += account
+        persistence.conversations += ConversationEntity(
+            id = 7L,
+            sourceAccountId = 1L,
+            threadKey = "ada",
+            title = "Ada Lovelace",
+            lane = Lane.DEFAULT,
+            laneOverridden = false,
+            lastMessageAt = 1_000L
+        )
+
+        val txBefore = persistence.transactionCount
+        val created = notifyingRepo.createQuickThreadRule(
+            conversationId = 7L,
+            lane = Lane.WORK,
+            isVip = false
+        )
+
+        assertEquals(com.qrf.app.data.repo.QuickThreadRuleOutcome.RULE_APPLIED, created)
+        assertEquals(txBefore + 1, persistence.transactionCount)
+        assertEquals(1, changes)
+        val conv = persistence.conversations.single { it.id == 7L }
+        assertEquals(Lane.WORK, conv.lane)
+        assertTrue(conv.laneOverridden)
+        assertEquals(1, persistence.rules.size)
+        val rule = persistence.rules.single()
+        assertEquals(MatchType.SENDER_OR_TITLE, rule.matchType)
+        assertEquals("Ada Lovelace", rule.pattern)
+        assertEquals(Lane.WORK, rule.lane)
+        assertFalse(rule.isVip)
+        assertTrue(rule.enabled)
+
+        // Calling again with same lane/isVip skips duplicate rule creation.
+        val duplicateCall = notifyingRepo.createQuickThreadRule(
+            conversationId = 7L,
+            lane = Lane.WORK,
+            isVip = false
+        )
+        assertEquals(com.qrf.app.data.repo.QuickThreadRuleOutcome.RULE_APPLIED, duplicateCall)
+        assertEquals(1, persistence.rules.size)
+
+        // Upgrading WORK -> URGENT + isVip disables the earlier WORK rule so only the latest rule remains enabled.
+        val vipCreated = notifyingRepo.createQuickThreadRule(
+            conversationId = 7L,
+            lane = Lane.URGENT,
+            isVip = true
+        )
+        assertEquals(com.qrf.app.data.repo.QuickThreadRuleOutcome.RULE_APPLIED, vipCreated)
+        assertEquals(2, persistence.rules.size)
+        assertFalse(persistence.rules.first().enabled)
+        val vipRule = persistence.rules.last()
+        assertEquals(Lane.URGENT, vipRule.lane)
+        assertTrue(vipRule.isVip)
+        assertTrue(vipRule.enabled)
+        assertEquals("Ada Lovelace", vipRule.pattern)
+        assertEquals(Lane.URGENT, persistence.conversations.single { it.id == 7L }.lane)
+        assertTrue(persistence.conversations.single { it.id == 7L }.laneOverridden)
+
+        preferences.focusMode = FocusMode.SILENT
+        val vipIngest = notifyingRepo.ingestNotification(
+            NotificationInput(
+                packageName = "com.whatsapp",
+                profileId = 0,
+                postTime = 2_000L,
+                isGroupSummary = false,
+                title = "Ada Lovelace",
+                text = "Call me back",
+                conversationTitle = null,
+                messages = emptyList(),
+                extras = mapOf("threadKey" to "ada")
+            )
+        )
+        assertTrue(vipIngest.postQrfVipAlert)
+
+        // Downgrading URGENT + isVip -> NOISE disables the VIP rule and leaves only NOISE enabled.
+        val downgraded = notifyingRepo.createQuickThreadRule(
+            conversationId = 7L,
+            lane = Lane.NOISE,
+            isVip = false
+        )
+        assertEquals(com.qrf.app.data.repo.QuickThreadRuleOutcome.RULE_APPLIED, downgraded)
+        val enabledRules = persistence.rules.filter { it.enabled }
+        assertEquals(1, enabledRules.size)
+        assertEquals(Lane.NOISE, enabledRules.single().lane)
+        assertFalse(enabledRules.single().isVip)
+        assertEquals(Lane.NOISE, persistence.conversations.single { it.id == 7L }.lane)
+
+        // Missing conversation returns NOT_FOUND without creating rules.
+        assertEquals(
+            com.qrf.app.data.repo.QuickThreadRuleOutcome.NOT_FOUND,
+            notifyingRepo.createQuickThreadRule(999L, Lane.NOISE, isVip = false)
+        )
+        assertEquals(3, persistence.rules.size)
+    }
+
+    @Test
+    fun `createQuickThreadRule handles blank titles, case-whitespace duplicates, and disabled rules`() = runTest {
+        val account = SourceAccountEntity(1L, "com.whatsapp", 0, "WhatsApp", "WA")
+        persistence.sourceAccounts += account
+        persistence.conversations += ConversationEntity(
+            id = 10L,
+            sourceAccountId = 1L,
+            threadKey = "blank",
+            title = "   ",
+            lane = Lane.DEFAULT,
+            laneOverridden = false,
+            lastMessageAt = 1_000L
+        )
+        persistence.conversations += ConversationEntity(
+            id = 11L,
+            sourceAccountId = 1L,
+            threadKey = "case-ws",
+            title = "  grace hopper  ",
+            lane = Lane.DEFAULT,
+            laneOverridden = false,
+            lastMessageAt = 1_000L
+        )
+
+        // Blank title with isVip = true does not lie or override lane to URGENT.
+        val blankVip = repository.createQuickThreadRule(10L, Lane.URGENT, isVip = true)
+        assertEquals(com.qrf.app.data.repo.QuickThreadRuleOutcome.LANE_ONLY_BLANK_TITLE, blankVip)
+        assertEquals(0, persistence.rules.size)
+        assertEquals(Lane.DEFAULT, persistence.conversations.single { it.id == 10L }.lane)
+        assertFalse(persistence.conversations.single { it.id == 10L }.laneOverridden)
+
+        // Blank title with !isVip applies lane override only and creates no rule.
+        val blankWork = repository.createQuickThreadRule(10L, Lane.WORK, isVip = false)
+        assertEquals(com.qrf.app.data.repo.QuickThreadRuleOutcome.LANE_ONLY_BLANK_TITLE, blankWork)
+        assertEquals(0, persistence.rules.size)
+        assertEquals(Lane.WORK, persistence.conversations.single { it.id == 10L }.lane)
+        assertTrue(persistence.conversations.single { it.id == 10L }.laneOverridden)
+
+        // Disabled matching rule does not block creation of a new enabled rule.
+        persistence.rules += TriageRuleEntity(
+            id = 1L,
+            lane = Lane.WORK,
+            matchType = MatchType.SENDER_OR_TITLE,
+            pattern = "Grace Hopper",
+            isVip = false,
+            enabled = false,
+            priority = 10
+        )
+        val createdAfterDisabled = repository.createQuickThreadRule(11L, Lane.WORK, isVip = false)
+        assertEquals(com.qrf.app.data.repo.QuickThreadRuleOutcome.RULE_APPLIED, createdAfterDisabled)
+        assertEquals(2, persistence.rules.size)
+        assertTrue(persistence.rules.last().enabled)
+        assertEquals("grace hopper", persistence.rules.last().pattern)
+
+        // Case/whitespace-insensitive duplicate detection skips inserting another rule.
+        persistence.conversations[1] = persistence.conversations[1].copy(title = "GRACE HOPPER")
+        val duplicateCase = repository.createQuickThreadRule(11L, Lane.WORK, isVip = false)
+        assertEquals(com.qrf.app.data.repo.QuickThreadRuleOutcome.RULE_APPLIED, duplicateCase)
+        assertEquals(2, persistence.rules.size)
+    }
+
+    @Test
+    fun `mute this app via setSourceAccountCapture by id disables capture while preserving history`() = runTest {
+        var changes = 0
+        val notifyingRepo = MessageRepository(
+            persistence = persistence,
+            preferences = preferences,
+            clockMs = { currentTimeMs },
+            onDataChanged = { changes++ }
+        )
+        val initial = notifyingRepo.ingestNotification(
+            NotificationInput(
+                packageName = "com.Slack",
+                profileId = 0,
+                postTime = 1_700_000_000_000L,
+                isGroupSummary = false,
+                title = "Ops",
+                text = "Keep this message in history",
+                conversationTitle = "Ops",
+                messages = emptyList(),
+                extras = mapOf("threadKey" to "ops")
+            )
+        )
+        assertEquals(1, initial.insertedCount)
+        val accountId = initial.sourceAccountId!!
+
+        val muted = notifyingRepo.setSourceAccountCapture(
+            sourceAccountId = accountId,
+            enabled = false,
+            wipeHistory = false
+        )
+
+        assertTrue(muted)
+        assertEquals(1, changes)
+        assertFalse(persistence.sourceAccounts.single { it.id == accountId }.captureEnabled)
+        assertEquals(1, persistence.conversations.size)
+        assertEquals(1, persistence.messages.size)
+
+        val afterMute = notifyingRepo.ingestNotification(
+            NotificationInput(
+                packageName = "com.Slack",
+                profileId = 0,
+                postTime = 1_700_000_005_000L,
+                isGroupSummary = false,
+                title = "Ops",
+                text = "Should be ignored",
+                conversationTitle = "Ops",
+                messages = emptyList(),
+                extras = mapOf("threadKey" to "ops")
+            )
+        )
+        assertTrue(afterMute.skipped)
+        assertEquals(0, afterMute.insertedCount)
+        assertEquals(1, persistence.messages.size)
+
+        assertFalse(notifyingRepo.setSourceAccountCapture(sourceAccountId = 999L, enabled = false, wipeHistory = false))
+    }
+
     private class InMemoryKeyValueStore : KeyValueStore {
         private val data = mutableMapOf<String, String>()
         override fun getString(key: String): String? = data[key]
@@ -497,6 +719,9 @@ class MessageRepositoryTest {
 
         override suspend fun getSourceAccount(packageName: String, profileId: Int): SourceAccountEntity? =
             sourceAccounts.firstOrNull { it.packageName == packageName && it.profileId == profileId }
+
+        override suspend fun getSourceAccountById(id: Long): SourceAccountEntity? =
+            sourceAccounts.firstOrNull { it.id == id }
 
         override suspend fun upsertSourceAccountAndGet(
             packageName: String,
@@ -662,6 +887,9 @@ class MessageRepositoryTest {
             filteredCalls++
             return flowOf(emptyList())
         }
+
+        override suspend fun getOldestMessageSentAtMs(): Long? =
+            messages.minOfOrNull { it.sentAt }
 
         override suspend fun deleteMessagesOlderThan(cutoffMs: Long): Int {
             prunedMessageCutoffs += cutoffMs

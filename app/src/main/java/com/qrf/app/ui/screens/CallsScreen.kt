@@ -65,9 +65,11 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.qrf.app.capture.NotificationHealthMonitor
 import com.qrf.app.data.db.CallEntryEntity
 import com.qrf.app.data.db.CallLogEntity
 import com.qrf.app.data.prefs.QrfPreferences
+import com.qrf.app.domain.calls.CountryCodeResolver
 import com.qrf.app.domain.calls.PhoneNormalizer
 import com.qrf.app.domain.model.AutoSmsConfig
 import com.qrf.app.domain.model.CallDecision
@@ -115,12 +117,16 @@ fun CallsScreen(
     var hasSendSms by remember {
         mutableStateOf(hasPermission(context, Manifest.permission.SEND_SMS))
     }
+    var hasDndAccess by remember {
+        mutableStateOf(NotificationHealthMonitor.isDndAccessGranted(context))
+    }
 
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasReadContacts = hasPermission(context, Manifest.permission.READ_CONTACTS)
                 hasSendSms = hasPermission(context, Manifest.permission.SEND_SMS)
+                hasDndAccess = NotificationHealthMonitor.isDndAccessGranted(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -137,6 +143,7 @@ fun CallsScreen(
     var multiNumberContact by remember { mutableStateOf<PickedContactNumbers?>(null) }
     var showRepeatDialog by remember { mutableStateOf(false) }
     var showAutoSmsDialog by remember { mutableStateOf(false) }
+    var showCountryCodeDialog by remember { mutableStateOf(false) }
 
     val handleAddResult: (AddCallEntryResult, Boolean) -> Unit = { result, clearManualInputs ->
         when (result) {
@@ -175,7 +182,7 @@ fun CallsScreen(
         if (contactUri == null) return@rememberLauncherForActivityResult
         uiScope.launch {
             val resolved = withContext(Dispatchers.IO) {
-                resolveContactNumbers(context, contactUri)
+                resolveContactNumbers(context, contactUri, state.effectiveCountryCode)
             }
             if (resolved == null || resolved.numbers.isEmpty()) {
                 entryFeedback = EntryFeedback("Selected contact has no valid phone number.")
@@ -269,6 +276,32 @@ fun CallsScreen(
                     readContactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
                 },
                 onToggleRejectDefault = viewModel::setDefaultRejectInsteadOfSilence
+            )
+        }
+
+        // WhatsApp call screening (WA, WA Dual, WA Biz)
+        item {
+            WhatsAppCallScreeningCard(
+                enabled = state.whatsappCallScreeningEnabled,
+                declineByDefault = state.whatsappCallDeclineByDefault,
+                hasDndAccess = hasDndAccess,
+                onToggleEnabled = viewModel::setWhatsappCallScreeningEnabled,
+                onToggleDeclineByDefault = viewModel::setWhatsappCallDeclineByDefault,
+                onOpenDndSettings = {
+                    runCatching {
+                        context.startActivity(NotificationHealthMonitor.dndAccessSettingsIntent())
+                    }
+                }
+            )
+        }
+
+        // Default country code (auto SIM/network or manual override)
+        item {
+            CountryCodeCard(
+                configuredOverride = state.configuredCountryCode,
+                effectiveCountryCode = state.effectiveCountryCode,
+                onEdit = { showCountryCodeDialog = true },
+                onClearOverride = { viewModel.setDefaultCountryCode("") }
             )
         }
 
@@ -466,6 +499,19 @@ fun CallsScreen(
                     AutoSmsUpdateResult.InvalidCooldown -> {
                         autoSmsFeedback = "Cooldown minutes must be 0 or greater."
                     }
+                }
+            }
+        )
+    }
+
+    if (showCountryCodeDialog) {
+        CountryCodeDialog(
+            currentOverride = state.configuredCountryCode,
+            effectiveCountryCode = state.effectiveCountryCode,
+            onDismiss = { showCountryCodeDialog = false },
+            onSave = { raw ->
+                if (viewModel.setDefaultCountryCode(raw)) {
+                    showCountryCodeDialog = false
                 }
             }
         )
@@ -981,15 +1027,129 @@ private fun AutoSmsCard(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+private fun WhatsAppCallScreeningCard(
+    enabled: Boolean,
+    declineByDefault: Boolean,
+    hasDndAccess: Boolean,
+    onToggleEnabled: (Boolean) -> Unit,
+    onToggleDeclineByDefault: (Boolean) -> Unit,
+    onOpenDndSettings: () -> Unit
+) {
+    QrfCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "WhatsApp call screening",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = QrfColors.TextPrimary,
+                        modifier = Modifier.align(Alignment.CenterVertically)
+                    )
+                    StatusPill(
+                        text = "WA · Dual · Biz",
+                        textColor = if (enabled) QrfColors.AccentPrimary else QrfColors.TextSecondary,
+                        backgroundColor = if (enabled) QrfColors.AccentPrimaryMuted else QrfColors.SurfaceElevated,
+                        modifier = Modifier.align(Alignment.CenterVertically)
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Screens incoming WhatsApp calls using your Call Mode, Allow/Block lists (name or number), saved contacts, and Repeat-Caller Breakthrough.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = QrfColors.TextSecondary
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Switch(
+                checked = enabled,
+                onCheckedChange = onToggleEnabled,
+                colors = callSwitchColors()
+            )
+        }
+
+        if (enabled) {
+            Spacer(modifier = Modifier.height(10.dp))
+            HorizontalDivider(color = QrfColors.Border)
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Decline instead of silence",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = QrfColors.TextPrimary
+                    )
+                    Text(
+                        text = "Triggers WhatsApp's Decline button instead of temporary DND mute",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = QrfColors.TextSecondary
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Switch(
+                    checked = declineByDefault,
+                    onCheckedChange = onToggleDeclineByDefault,
+                    colors = callSwitchColors()
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                StatusPill(
+                    text = if (hasDndAccess) "DND access granted" else "DND access recommended for Silence",
+                    textColor = if (hasDndAccess) QrfColors.AccentHealthy else QrfColors.AccentWarning,
+                    backgroundColor = if (hasDndAccess) QrfColors.AccentHealthyMuted else QrfColors.AccentWarningMuted,
+                    modifier = Modifier.align(Alignment.CenterVertically)
+                )
+                if (!hasDndAccess) {
+                    TextButton(
+                        onClick = onOpenDndSettings,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.align(Alignment.CenterVertically)
+                    ) {
+                        Text("Grant", color = QrfColors.AccentPrimary, style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun ScreenedCallLogCard(entry: CallLogEntity) {
+    val isWhatsApp = entry.normalizedNumber?.startsWith("wa:") == true
+    val waBadge = if (isWhatsApp) entry.rawNumber?.takeIf { it.isNotBlank() } else null
+    val waPhone = if (isWhatsApp) {
+        entry.normalizedNumber?.substringAfter(':', "")?.substringAfter(':', "")
+            ?.takeIf { it.startsWith("+") && it != entry.contactName }
+    } else {
+        null
+    }
     val primaryLabel = entry.contactName?.takeIf { it.isNotBlank() }
+        ?: waPhone
         ?: entry.normalizedNumber
         ?: entry.rawNumber
         ?: "Private / Unknown"
-    val secondaryNumber = if (!entry.contactName.isNullOrBlank()) {
-        entry.normalizedNumber ?: entry.rawNumber
-    } else {
-        null
+    val secondaryNumber = when {
+        isWhatsApp -> waPhone
+        !entry.contactName.isNullOrBlank() -> entry.normalizedNumber ?: entry.rawNumber
+        else -> null
     }
     val (decisionLabel, decisionFg, decisionBg) = entry.decision.badgeStyle()
 
@@ -1028,6 +1188,14 @@ private fun ScreenedCallLogCard(entry: CallLogEntity) {
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            if (waBadge != null) {
+                StatusPill(
+                    text = waBadge,
+                    textColor = QrfColors.AccentPrimary,
+                    backgroundColor = QrfColors.AccentPrimaryMuted,
+                    borderColor = QrfColors.AccentPrimary.copy(alpha = 0.25f)
+                )
+            }
             StatusPill(
                 text = entry.callMode.shortLabel(),
                 textColor = QrfColors.TextSecondary,
@@ -1277,10 +1445,159 @@ private fun AutoSmsConfigDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CountryCodeCard(
+    configuredOverride: String,
+    effectiveCountryCode: String,
+    onEdit: () -> Unit,
+    onClearOverride: () -> Unit
+) {
+    val isManual = configuredOverride.isNotBlank()
+    QrfCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "Default country code",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = QrfColors.TextPrimary,
+                        modifier = Modifier.align(Alignment.CenterVertically)
+                    )
+                    StatusPill(
+                        text = if (isManual) "Manual ($effectiveCountryCode)" else "Auto ($effectiveCountryCode)",
+                        textColor = if (isManual) QrfColors.AccentPrimary else QrfColors.AccentHealthy,
+                        backgroundColor = if (isManual) QrfColors.AccentPrimaryMuted else QrfColors.AccentHealthyMuted,
+                        modifier = Modifier.align(Alignment.CenterVertically)
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = if (isManual) {
+                        "Manual override active for local numbers (e.g. 0801... → ${effectiveCountryCode}801...)"
+                    } else {
+                        "Auto-detected from SIM/network ISO for local numbers (e.g. 0801... → ${effectiveCountryCode}801...)"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = QrfColors.TextSecondary
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(
+                onClick = onEdit,
+                contentPadding = PaddingValues(0.dp)
+            ) {
+                Text(
+                    text = if (isManual) "Change override" else "Set manual override",
+                    color = QrfColors.AccentPrimary,
+                    style = MaterialTheme.typography.labelLarge
+                )
+            }
+            if (isManual) {
+                TextButton(
+                    onClick = onClearOverride,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                ) {
+                    Text(
+                        text = "Reset to Auto",
+                        color = QrfColors.TextSecondary,
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CountryCodeDialog(
+    currentOverride: String,
+    effectiveCountryCode: String,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit
+) {
+    var input by remember { mutableStateOf(currentOverride) }
+    val presets = listOf("", "+234", "+233", "+254", "+27", "+44", "+1", "+91", "+971")
+    val normalized = CountryCodeResolver.normalizeOverrideInput(input)
+    val valid = normalized != null
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = QrfColors.Surface,
+        titleContentColor = QrfColors.TextPrimary,
+        textContentColor = QrfColors.TextSecondary,
+        title = { Text("Default country code") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Leave blank to auto-detect from SIM/network (currently $effectiveCountryCode), or enter + followed by 1–3 digits.")
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(presets) { preset ->
+                        val selected = normalized == preset
+                        FilterChip(
+                            selected = selected,
+                            onClick = { input = preset },
+                            label = { Text(if (preset.isEmpty()) "Auto" else preset) },
+                            colors = callFilterChipColors()
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    label = { Text("Country dial code (optional)") },
+                    placeholder = { Text("Auto (or +234, +44, +1)") },
+                    isError = !valid,
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = callTextFieldColors()
+                )
+                if (!valid) {
+                    Text(
+                        text = "Enter + followed by 1 to 3 digits (e.g. +234), or leave blank for Auto.",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = QrfColors.AccentDanger
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = QrfColors.TextSecondary)
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { if (valid) onSave(input) },
+                enabled = valid,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = QrfColors.AccentPrimary,
+                    contentColor = QrfColors.Background
+                )
+            ) {
+                Text("Save")
+            }
+        }
+    )
+}
+
 private fun hasPermission(context: Context, permission: String): Boolean =
     ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
-private fun resolveContactNumbers(context: Context, contactUri: Uri): PickedContactNumbers? = runCatching {
+private fun resolveContactNumbers(
+    context: Context,
+    contactUri: Uri,
+    defaultCountryCode: String
+): PickedContactNumbers? = runCatching {
     val resolver = context.contentResolver
     var contactId: String? = null
     var contactName = ""
@@ -1323,7 +1640,7 @@ private fun resolveContactNumbers(context: Context, contactUri: Uri): PickedCont
             }
             if (numIdx >= 0) {
                 val raw = phoneCursor.getString(numIdx)
-                val normalized = PhoneNormalizer.normalize(raw)
+                val normalized = PhoneNormalizer.normalize(raw, defaultCountryCode)
                 if (normalized != null) {
                     normalizedNumbers += normalized
                 }

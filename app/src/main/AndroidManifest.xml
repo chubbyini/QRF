@@ -11,6 +11,7 @@
     <uses-permission android:name="android.permission.SEND_SMS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
 
     <application
         android:name=".QrfApplication"
@@ -68,8 +69,19 @@
         <service
             android:name=".ui.tile.FocusQuickSettingsTile"
             android:exported="true"
-            android:icon="@drawable/ic_sojourner_waymark"
+            android:icon="@drawable/ic_qrf_status_compass"
             android:label="@string/qs_tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".ui.tile.CallModeQuickSettingsTile"
+            android:exported="true"
+            android:icon="@drawable/ic_qrf_status_compass"
+            android:label="@string/qs_tile_call_mode_label"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />

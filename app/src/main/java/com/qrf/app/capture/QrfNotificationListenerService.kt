@@ -12,10 +12,14 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
 import com.qrf.app.QrfApplication
+import com.qrf.app.domain.calls.WhatsAppCallDetector
+import com.qrf.app.domain.calls.WhatsAppCallInput
+import com.qrf.app.domain.model.CallDecision
 import com.qrf.app.domain.parser.NotificationInput
 import com.qrf.app.domain.parser.StyleMessage
 import com.qrf.app.domain.triage.DeletionDetector
 import com.qrf.app.ui.widget.SojournerWidgetProvider
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -37,9 +41,30 @@ class QrfNotificationListenerService : NotificationListenerService() {
     @OptIn(ExperimentalCoroutinesApi::class)
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val ingestMutex = Mutex()
+    private val activeWhatsAppCallKeys = ConcurrentHashMap.newKeySet<String>()
+    private val onWhatsAppKeysExpired: (Set<String>) -> Unit = { expired ->
+        activeWhatsAppCallKeys.removeAll(expired)
+    }
 
     private val isDebuggable: Boolean
         get() = ((applicationInfo?.flags ?: 0) and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+
+    override fun onCreate() {
+        super.onCreate()
+        (application as? QrfApplication)?.container?.whatsAppCallSilencer
+            ?.setOnKeysExpiredListener(onWhatsAppKeysExpired)
+    }
+
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        (application as? QrfApplication)?.container?.whatsAppCallSilencer
+            ?.setOnKeysExpiredListener(onWhatsAppKeysExpired)
+    }
+
+    override fun onListenerDisconnected() {
+        clearAllActiveWhatsAppCalls()
+        super.onListenerDisconnected()
+    }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         sbn ?: return
@@ -48,6 +73,68 @@ class QrfNotificationListenerService : NotificationListenerService() {
         val sbnKey = sbn.key ?: return
 
         val profileId = resolveProfileId(sbn.user)
+        val app = application as? QrfApplication ?: return
+        val container = app.container
+
+        val callInput = toWhatsAppCallInput(sbn, notification, profileId)
+        val detectedCall = WhatsAppCallDetector.detect(callInput)
+        if (detectedCall != null) {
+            val declineAction = detectedCall.declineActionIndex?.let { idx ->
+                notification.actions?.getOrNull(idx)
+            }
+            if (isDebuggable) {
+                Log.d(
+                    TAG,
+                    "CALL pkg=${detectedCall.packageName} profileId=$profileId " +
+                        "badge=${detectedCall.sourceBadge} video=${detectedCall.isVideoCall}"
+                )
+            }
+            // Intercept incoming WhatsApp calls before message ingestion so call banners never pollute Inbox.
+            if (!container.preferences.settings.value.whatsappCallScreeningEnabled) {
+                return
+            }
+            container.whatsAppCallSilencer.setOnKeysExpiredListener(onWhatsAppKeysExpired)
+            if (!activeWhatsAppCallKeys.add(sbnKey)) {
+                return
+            }
+            serviceScope.launch {
+                try {
+                    val decision = container.callRepository.screenAndLogWhatsAppCall(
+                        call = detectedCall,
+                        nowMs = sbn.postTime.takeIf { it > 0L } ?: System.currentTimeMillis()
+                    )
+                    applyScreenedCallDecision(
+                        sbnKey = sbnKey,
+                        decision = decision,
+                        activeCallKeys = activeWhatsAppCallKeys,
+                        declineCall = { key -> container.whatsAppCallSilencer.declineCall(key, declineAction) },
+                        silenceCall = { key -> container.whatsAppCallSilencer.silenceCall(key) },
+                        onCallEnded = { key -> container.whatsAppCallSilencer.onCallEnded(key) }
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    activeWhatsAppCallKeys.remove(sbnKey)
+                    container.whatsAppCallSilencer.onCallEnded(sbnKey)
+                    if (isDebuggable) {
+                        Log.w(TAG, "Failed to screen WhatsApp call pkg=${detectedCall.packageName}", e)
+                    }
+                }
+            }
+            return
+        }
+
+        // If an active incoming call updates in-place to ongoing/missed/other, unmute immediately.
+        val skipOngoingIngestion = handleNonIncomingWhatsAppNotification(
+            sbnKey = sbnKey,
+            input = callInput,
+            activeCallKeys = activeWhatsAppCallKeys,
+            onCallEnded = { key -> container.whatsAppCallSilencer.onCallEnded(key) }
+        )
+        if (skipOngoingIngestion) {
+            return
+        }
+
         val input = toNotificationInput(sbn, notification, profileId)
         val replyAction = findReplyAction(notification)
 
@@ -59,9 +146,6 @@ class QrfNotificationListenerService : NotificationListenerService() {
                     "hasReply=${replyAction != null}"
             )
         }
-
-        val app = application as? QrfApplication ?: return
-        val container = app.container
 
         serviceScope.launch {
             try {
@@ -103,6 +187,11 @@ class QrfNotificationListenerService : NotificationListenerService() {
         rankingMap: RankingMap?,
         reason: Int
     ) {
+        // Restore temporary WhatsApp call mute before ignoring removal reasons (WhatsApp cancels with REASON_APP_CANCEL).
+        val removedKey = sbn?.key
+        if (removedKey != null && activeWhatsAppCallKeys.remove(removedKey)) {
+            (application as? QrfApplication)?.container?.whatsAppCallSilencer?.onCallEnded(removedKey)
+        }
         // Swipe-away, app cancel, and QRF's own Dismiss Originals callbacks never delete or flag saved messages.
         if (handleNotificationRemoved(reason)) return
         if (sbn != null && isDebuggable) {
@@ -114,8 +203,16 @@ class QrfNotificationListenerService : NotificationListenerService() {
     }
 
     override fun onDestroy() {
+        clearAllActiveWhatsAppCalls()
+        (application as? QrfApplication)?.container?.whatsAppCallSilencer
+            ?.clearOnKeysExpiredListener(onWhatsAppKeysExpired)
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    private fun clearAllActiveWhatsAppCalls() {
+        activeWhatsAppCallKeys.clear()
+        (application as? QrfApplication)?.container?.whatsAppCallSilencer?.restoreAll()
     }
 
     private fun resolveProfileId(userHandle: UserHandle?): Int {
@@ -127,6 +224,28 @@ class QrfNotificationListenerService : NotificationListenerService() {
             -1L
         }
         return if (serial >= 0L) serial.toInt() else userHandle.hashCode()
+    }
+
+    private fun toWhatsAppCallInput(
+        sbn: StatusBarNotification,
+        notification: Notification,
+        profileId: Int
+    ): WhatsAppCallInput {
+        val extras = notification.extras
+        val actionLabels = notification.actions?.map { it.title?.toString().orEmpty() }.orEmpty()
+        return WhatsAppCallInput(
+            packageName = sbn.packageName.orEmpty(),
+            profileId = profileId,
+            category = notification.category,
+            title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
+            text = extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+                ?.takeIf { it.isNotBlank() }
+                ?: extras?.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
+            subText = extras?.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString(),
+            conversationTitle = extras?.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString(),
+            actionLabels = actionLabels,
+            isGroupSummary = (notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0
+        )
     }
 
     private fun toNotificationInput(
@@ -208,5 +327,48 @@ class QrfNotificationListenerService : NotificationListenerService() {
 
         internal fun handleNotificationRemoved(reason: Int): Boolean =
             DeletionDetector.shouldIgnoreRemovalReason(reason)
+
+        internal fun handleNonIncomingWhatsAppNotification(
+            sbnKey: String,
+            input: WhatsAppCallInput,
+            activeCallKeys: MutableSet<String>,
+            onCallEnded: (String) -> Unit
+        ): Boolean {
+            if (activeCallKeys.remove(sbnKey)) {
+                onCallEnded(sbnKey)
+            }
+            return WhatsAppCallDetector.isOngoingCall(input)
+        }
+
+        internal fun applyScreenedCallDecision(
+            sbnKey: String,
+            decision: CallDecision,
+            activeCallKeys: Set<String>,
+            declineCall: (String) -> Boolean,
+            silenceCall: (String) -> Unit,
+            onCallEnded: (String) -> Unit
+        ) {
+            if (!activeCallKeys.contains(sbnKey)) return
+            when (decision) {
+                CallDecision.SILENCED -> {
+                    silenceCall(sbnKey)
+                    if (!activeCallKeys.contains(sbnKey)) {
+                        onCallEnded(sbnKey)
+                    }
+                }
+                CallDecision.REJECTED -> {
+                    val declined = declineCall(sbnKey)
+                    if (!declined && activeCallKeys.contains(sbnKey)) {
+                        silenceCall(sbnKey)
+                        if (!activeCallKeys.contains(sbnKey)) {
+                            onCallEnded(sbnKey)
+                        }
+                    }
+                }
+                CallDecision.ALLOWED_ALLOWLIST,
+                CallDecision.ALLOWED_REPEAT,
+                CallDecision.FAIL_OPEN -> Unit
+            }
+        }
     }
 }
