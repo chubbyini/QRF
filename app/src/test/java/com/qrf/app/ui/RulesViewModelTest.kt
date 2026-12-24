@@ -217,6 +217,28 @@ class RulesViewModelTest {
         assertEquals(1, viewModel.uiState.value.workRuleCount)
     }
 
+    @Test
+    fun `mutations run on mutationScope even after UI scope is cancelled`() = runTest(testDispatcher) {
+        val uiScope = kotlinx.coroutines.CoroutineScope(
+            testDispatcher + kotlinx.coroutines.SupervisorJob()
+        )
+        val viewModel = RulesViewModel(
+            repository = repository,
+            preferences = preferences,
+            healthStatus = healthFlow,
+            onRefreshHealth = { refreshCalls++ },
+            scope = uiScope,
+            mutationScope = backgroundScope
+        )
+        runCurrent()
+
+        uiScope.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+        viewModel.eraseAllHistory()
+        runCurrent()
+
+        assertEquals(1, persistence.eraseAllHistoryCalls)
+    }
+
     private class InMemoryKeyValueStore : KeyValueStore {
         private val data = mutableMapOf<String, String>()
         override fun getString(key: String): String? = data[key]

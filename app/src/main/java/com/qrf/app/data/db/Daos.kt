@@ -101,7 +101,7 @@ interface ConversationDao {
             "COALESCE((SELECT CASE WHEN m.deletedAt IS NOT NULL THEN 1 ELSE 0 END FROM message m WHERE m.conversationId = c.id ORDER BY m.sentAt DESC, m.id DESC LIMIT 1), 0) AS lastMessageDeleted, " +
             "EXISTS(SELECT 1 FROM message m WHERE m.conversationId = c.id AND m.detectedOtp IS NOT NULL AND m.deletedAt IS NULL) AS hasOtp, " +
             "EXISTS(SELECT 1 FROM message m WHERE m.conversationId = c.id AND m.deletedAt IS NOT NULL) AS hasDeleted, " +
-            "EXISTS(SELECT 1 FROM message m WHERE m.conversationId = c.id AND m.messageLane = :urgentLane) AS hasUrgentMessage " +
+            "(c.laneOverridden = 0 AND c.unreadCount > 0 AND EXISTS(SELECT 1 FROM message m WHERE m.conversationId = c.id AND m.messageLane = :urgentLane AND m.deletedAt IS NULL)) AS hasUrgentMessage " +
             "FROM conversation c " +
             "INNER JOIN source_account s ON c.sourceAccountId = s.id " +
             "ORDER BY c.pinned DESC, c.lastMessageAt DESC"
@@ -119,7 +119,7 @@ interface ConversationDao {
             "COALESCE((SELECT CASE WHEN m.deletedAt IS NOT NULL THEN 1 ELSE 0 END FROM message m WHERE m.conversationId = c.id ORDER BY m.sentAt DESC, m.id DESC LIMIT 1), 0) AS lastMessageDeleted, " +
             "EXISTS(SELECT 1 FROM message m WHERE m.conversationId = c.id AND m.detectedOtp IS NOT NULL AND m.deletedAt IS NULL) AS hasOtp, " +
             "EXISTS(SELECT 1 FROM message m WHERE m.conversationId = c.id AND m.deletedAt IS NOT NULL) AS hasDeleted, " +
-            "EXISTS(SELECT 1 FROM message m WHERE m.conversationId = c.id AND m.messageLane = :urgentLane) AS hasUrgentMessage " +
+            "(c.laneOverridden = 0 AND c.unreadCount > 0 AND EXISTS(SELECT 1 FROM message m WHERE m.conversationId = c.id AND m.messageLane = :urgentLane AND m.deletedAt IS NULL)) AS hasUrgentMessage " +
             "FROM conversation c " +
             "INNER JOIN source_account s ON c.sourceAccountId = s.id " +
             "WHERE c.id = :id " +

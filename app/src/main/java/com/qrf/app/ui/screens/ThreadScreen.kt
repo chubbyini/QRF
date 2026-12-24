@@ -42,7 +42,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -64,6 +63,7 @@ import com.qrf.app.ui.components.SourceAccountBadge
 import com.qrf.app.ui.components.StatusPill
 import com.qrf.app.ui.components.formatFullTimestamp
 import com.qrf.app.ui.theme.QrfColors
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 @Composable
@@ -71,11 +71,12 @@ fun ThreadScreen(
     conversationId: Long,
     repository: MessageRepository,
     replyCache: InMemoryReplyCache,
+    mutationScope: CoroutineScope,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val appContext = remember(context) { context.applicationContext }
     val summary by repository.observeConversationSummary(conversationId).collectAsState(initial = null)
     val messages by repository.observeMessages(conversationId).collectAsState(initial = emptyList())
 
@@ -95,7 +96,9 @@ fun ThreadScreen(
     }
 
     LaunchedEffect(conversationId) {
-        repository.markConversationRead(conversationId)
+        mutationScope.launch {
+            repository.markConversationRead(conversationId)
+        }
     }
 
     LaunchedEffect(messages.size, conv?.sourceAccountId, conv?.threadKey) {
@@ -162,7 +165,7 @@ fun ThreadScreen(
                 }
                 IconButton(
                     onClick = {
-                        scope.launch {
+                        mutationScope.launch {
                             repository.setConversationPinned(conv.id, !conv.pinned)
                         }
                     }
@@ -189,13 +192,13 @@ fun ThreadScreen(
                     FilterChip(
                         selected = selected,
                         onClick = {
-                            scope.launch {
+                            statusNotice = "Lane set to ${lane.name.lowercase().replaceFirstChar(Char::uppercaseChar)}"
+                            mutationScope.launch {
                                 repository.setConversationLaneOverride(
                                     id = conv.id,
                                     lane = lane,
                                     overridden = true
                                 )
-                                statusNotice = "Lane set to ${lane.name.lowercase().replaceFirstChar(Char::uppercaseChar)}"
                             }
                         },
                         label = {
@@ -228,13 +231,13 @@ fun ThreadScreen(
                         FilterChip(
                             selected = false,
                             onClick = {
-                                scope.launch {
+                                statusNotice = "Returned to automatic rule triage"
+                                mutationScope.launch {
                                     repository.setConversationLaneOverride(
                                         id = conv.id,
                                         lane = conv.lane,
                                         overridden = false
                                     )
-                                    statusNotice = "Returned to automatic rule triage"
                                 }
                             },
                             label = {
@@ -411,13 +414,11 @@ fun ThreadScreen(
             onDismiss = { showSnoozeDialog = false },
             onSelectSnoozeUntil = { untilMs ->
                 showSnoozeDialog = false
-                scope.launch {
+                statusNotice = if (untilMs != null) "Conversation snoozed" else "Snooze cleared"
+                mutationScope.launch {
                     repository.updateConversationSnooze(conv.id, untilMs)
                     if (untilMs != null) {
-                        SnoozeWorker.schedule(context, conv.id, untilMs)
-                        statusNotice = "Conversation snoozed"
-                    } else {
-                        statusNotice = "Snooze cleared"
+                        SnoozeWorker.schedule(appContext, conv.id, untilMs)
                     }
                 }
             }

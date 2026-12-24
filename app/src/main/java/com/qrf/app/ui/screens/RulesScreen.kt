@@ -634,6 +634,7 @@ private fun CaptureAppsDialog(
     var badgeInput by remember { mutableStateOf("") }
     var profileInput by remember { mutableStateOf("0") }
     var wipeOnDisable by remember { mutableStateOf(false) }
+    var pendingWipeAccount by remember { mutableStateOf<SourceAccountEntity?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -750,7 +751,11 @@ private fun CaptureAppsDialog(
                                     Switch(
                                         checked = account.captureEnabled,
                                         onCheckedChange = { enabled ->
-                                            onToggleCapture(account, enabled, !enabled && wipeOnDisable)
+                                            if (!enabled && wipeOnDisable) {
+                                                pendingWipeAccount = account
+                                            } else {
+                                                onToggleCapture(account, enabled, false)
+                                            }
                                         },
                                         colors = qrfSwitchColors()
                                     )
@@ -848,6 +853,41 @@ private fun CaptureAppsDialog(
             }
         }
     )
+
+    val wipeTarget = pendingWipeAccount
+    if (wipeTarget != null) {
+        AlertDialog(
+            onDismissRequest = { pendingWipeAccount = null },
+            containerColor = QrfColors.Surface,
+            titleContentColor = QrfColors.TextPrimary,
+            textContentColor = QrfColors.TextSecondary,
+            title = { Text("Wipe ${wipeTarget.label} history?") },
+            text = {
+                Text(
+                    "Turning off capture for ${wipeTarget.label} (${wipeTarget.badge}) with wipe enabled will permanently delete all saved messages and conversations for this source account."
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingWipeAccount = null }) {
+                    Text("Cancel", color = QrfColors.TextSecondary)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onToggleCapture(wipeTarget, false, true)
+                        pendingWipeAccount = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = QrfColors.AccentDanger,
+                        contentColor = QrfColors.Background
+                    )
+                ) {
+                    Text("Turn off & wipe")
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -932,7 +972,14 @@ private fun TriageRulesDialog(
                                     colors = qrfSwitchColors()
                                 )
                                 IconButton(
-                                    onClick = { onDeleteRule(rule.id) },
+                                    onClick = {
+                                        if (editingId == rule.id) {
+                                            editingId = 0L
+                                            pattern = ""
+                                            isVip = (lane == Lane.URGENT)
+                                        }
+                                        onDeleteRule(rule.id)
+                                    },
                                     modifier = Modifier.size(30.dp)
                                 ) {
                                     Icon(
@@ -969,9 +1016,10 @@ private fun TriageRulesDialog(
                 if (matchType == MatchType.APP_SOURCE && sourceAccounts.isNotEmpty()) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(sourceAccounts, key = { it.id }) { account ->
+                            val scopedPattern = "${account.packageName}:${account.profileId}"
                             FilterChip(
-                                selected = pattern == account.packageName,
-                                onClick = { pattern = account.packageName },
+                                selected = pattern == scopedPattern,
+                                onClick = { pattern = scopedPattern },
                                 label = { Text(account.badge, style = MaterialTheme.typography.labelSmall) },
                                 colors = qrfFilterChipColors()
                             )
@@ -985,7 +1033,7 @@ private fun TriageRulesDialog(
                     label = {
                         Text(
                             when (matchType) {
-                                MatchType.APP_SOURCE -> "Package name"
+                                MatchType.APP_SOURCE -> "Package or package:profile"
                                 MatchType.SENDER_OR_TITLE -> "Sender or thread title"
                                 MatchType.KEYWORD -> "Keyword or phrase"
                             }
@@ -994,7 +1042,7 @@ private fun TriageRulesDialog(
                     placeholder = {
                         Text(
                             when (matchType) {
-                                MatchType.APP_SOURCE -> "e.g. com.Slack"
+                                MatchType.APP_SOURCE -> "e.g. com.whatsapp:0"
                                 MatchType.SENDER_OR_TITLE -> "e.g. Deploy team"
                                 MatchType.KEYWORD -> "e.g. outage"
                             }

@@ -65,7 +65,8 @@ fun QrfNavHost(
             preferences = container.preferences,
             healthStatus = container.notificationHealthMonitor.status,
             onRefreshHealth = { container.notificationHealthMonitor.refresh() },
-            scope = rulesScope
+            scope = rulesScope,
+            mutationScope = container.backgroundScope
         )
     }
 
@@ -131,6 +132,7 @@ fun QrfNavHost(
                     conversationId = threadId,
                     repository = container.messageRepository,
                     replyCache = container.replyCache,
+                    mutationScope = container.backgroundScope,
                     onBack = { openConversationId = null }
                 )
             } else {
@@ -138,6 +140,7 @@ fun QrfNavHost(
                     QrfTab.INBOX -> InboxScreen(
                         repository = container.messageRepository,
                         preferences = container.preferences,
+                        mutationScope = container.backgroundScope,
                         onOpenThread = { openConversationId = it }
                     )
                     QrfTab.CALLS -> CallsPlaceholderScreen()

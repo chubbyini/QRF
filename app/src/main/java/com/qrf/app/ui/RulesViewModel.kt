@@ -44,7 +44,8 @@ class RulesViewModel(
     private val preferences: QrfPreferences,
     healthStatus: StateFlow<HealthStatus>,
     private val onRefreshHealth: () -> Unit,
-    private val scope: CoroutineScope
+    scope: CoroutineScope,
+    private val mutationScope: CoroutineScope = scope
 ) {
     val uiState: StateFlow<RulesUiState> = combine(
         repository.observeSourceAccounts(),
@@ -93,7 +94,7 @@ class RulesViewModel(
     ) {
         val cleaned = pattern.trim()
         if (cleaned.isEmpty()) return
-        scope.launch {
+        mutationScope.launch {
             repository.saveTriageRule(
                 TriageRuleEntity(
                     id = id,
@@ -109,13 +110,13 @@ class RulesViewModel(
     }
 
     fun toggleTriageRule(rule: TriageRuleEntity, enabled: Boolean) {
-        scope.launch {
+        mutationScope.launch {
             repository.saveTriageRule(rule.copy(enabled = enabled))
         }
     }
 
     fun deleteTriageRule(id: Long) {
-        scope.launch {
+        mutationScope.launch {
             repository.deleteTriageRule(id)
         }
     }
@@ -128,7 +129,7 @@ class RulesViewModel(
     ) {
         val cleanedPackage = packageName.trim()
         if (cleanedPackage.isEmpty()) return
-        scope.launch {
+        mutationScope.launch {
             repository.upsertSourceAccount(
                 packageName = cleanedPackage,
                 profileId = profileId,
@@ -145,7 +146,7 @@ class RulesViewModel(
         enabled: Boolean,
         wipeHistory: Boolean = false
     ) {
-        scope.launch {
+        mutationScope.launch {
             repository.setSourceAccountCapture(
                 account = account,
                 enabled = enabled,
@@ -155,7 +156,7 @@ class RulesViewModel(
     }
 
     fun setSourceAccountDismissOriginal(account: SourceAccountEntity, dismissOriginal: Boolean) {
-        scope.launch {
+        mutationScope.launch {
             repository.updateSourceAccount(account.copy(dismissOriginal = dismissOriginal))
         }
     }
@@ -187,7 +188,7 @@ class RulesViewModel(
     }
 
     fun eraseAllHistory() {
-        scope.launch {
+        mutationScope.launch {
             repository.eraseAllHistory()
         }
     }

@@ -4,6 +4,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,7 +32,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -55,6 +56,7 @@ import com.qrf.app.ui.components.displayLabel
 import com.qrf.app.ui.components.formatTimestamp
 import com.qrf.app.ui.components.nextMode
 import com.qrf.app.ui.theme.QrfColors
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import java.util.Calendar
 
@@ -69,11 +71,12 @@ private enum class InboxFilter(val label: String) {
 fun InboxScreen(
     repository: MessageRepository,
     preferences: QrfPreferences,
+    mutationScope: CoroutineScope,
     onOpenThread: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val appContext = remember(context) { context.applicationContext }
     val conversations by repository.observeConversations().collectAsState(initial = emptyList())
     val settings by preferences.settings.collectAsState()
     var selectedFilter by rememberSaveable { mutableStateOf(InboxFilter.ALL) }
@@ -84,7 +87,8 @@ fun InboxScreen(
         when (selectedFilter) {
             InboxFilter.ALL -> conversations
             InboxFilter.URGENT -> conversations.filter {
-                it.conversation.lane == Lane.URGENT || it.hasUrgentMessage
+                it.conversation.lane == Lane.URGENT ||
+                    (!it.conversation.laneOverridden && it.hasUrgentMessage)
             }
             InboxFilter.WORK -> conversations.filter { it.conversation.lane == Lane.WORK }
             InboxFilter.NOISE -> conversations.filter { it.conversation.lane == Lane.NOISE }
@@ -189,7 +193,7 @@ fun InboxScreen(
                         nowMs = nowMs,
                         onClick = { onOpenThread(summary.conversation.id) },
                         onTogglePin = {
-                            scope.launch {
+                            mutationScope.launch {
                                 repository.setConversationPinned(
                                     summary.conversation.id,
                                     !summary.conversation.pinned
@@ -211,10 +215,10 @@ fun InboxScreen(
             onDismiss = { snoozeTarget = null },
             onSelectSnoozeUntil = { untilMs ->
                 snoozeTarget = null
-                scope.launch {
+                mutationScope.launch {
                     repository.updateConversationSnooze(target.conversation.id, untilMs)
                     if (untilMs != null) {
-                        SnoozeWorker.schedule(context, target.conversation.id, untilMs)
+                        SnoozeWorker.schedule(appContext, target.conversation.id, untilMs)
                     }
                 }
             }
@@ -246,6 +250,7 @@ private fun FocusModePill(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ConversationCard(
     summary: ConversationSummary,
@@ -256,8 +261,9 @@ private fun ConversationCard(
 ) {
     val conv = summary.conversation
     val isSnoozed = conv.snoozedUntil != null && conv.snoozedUntil > nowMs
+    val showUrgentOverlay = !conv.laneOverridden && summary.hasUrgentMessage && conv.lane != Lane.URGENT
     val borderColor = when {
-        conv.lane == Lane.URGENT || summary.hasUrgentMessage -> QrfColors.AccentDanger.copy(alpha = 0.45f)
+        conv.lane == Lane.URGENT || showUrgentOverlay -> QrfColors.AccentDanger.copy(alpha = 0.45f)
         conv.pinned -> QrfColors.AccentPrimary.copy(alpha = 0.5f)
         else -> QrfColors.Border
     }
@@ -321,9 +327,9 @@ private fun ConversationCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
+            FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.weight(1f)
             ) {
                 if (conv.unreadCount > 0) {
@@ -333,7 +339,7 @@ private fun ConversationCard(
                         backgroundColor = QrfColors.AccentPrimary
                     )
                 }
-                if (summary.hasUrgentMessage && conv.lane != Lane.URGENT) {
+                if (showUrgentOverlay) {
                     LaneBadge(lane = Lane.URGENT)
                 } else if (conv.lane != Lane.DEFAULT) {
                     LaneBadge(lane = conv.lane)
