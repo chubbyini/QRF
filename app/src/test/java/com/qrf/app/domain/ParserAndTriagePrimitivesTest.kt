@@ -253,6 +253,8 @@ class ParserAndTriagePrimitivesTest {
     @Test
     fun `otp extractor extracts 6-digit code from bank and slack alerts and ignores phone numbers`() {
         assertEquals("482910", OtpExtractor.extract("Your verification code is 482910. Do not share."))
+        assertEquals("482910", OtpExtractor.extract("Code: 482910"))
+        assertEquals("8492", OtpExtractor.extract("PIN: 8492"))
         assertEquals("739104", OtpExtractor.extract("Slack confirmation code: 739104"))
         assertEquals("591024", OtpExtractor.extract("G-591024 is your verification code."))
         assertEquals("482910", OtpExtractor.extract("Use code 482-910 to finish signing in."))

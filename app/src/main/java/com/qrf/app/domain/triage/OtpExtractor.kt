@@ -8,7 +8,7 @@ import java.util.Locale
  */
 object OtpExtractor {
     private val OTP_CONTEXT_REGEX = Regex(
-        """\b(?:otp|passcode|2fa|mfa|one[- ]time|(?:verification|confirmation|security|login|sign[- ]?in|access|authentication|reset|recovery)\s+(?:code|pin|token)|(?:your|the)\s+(?:code|pin)|(?:code|pin)\s*(?::|is\b)|(?:use|enter)\s+(?:this\s+|the\s+)?(?:code|pin)|(?:do not|don't)\s+share)\b""",
+        """\b(?:(?:otp|passcode|2fa|mfa|one[- ]time)\b|(?:verification|confirmation|security|login|sign[- ]?in|access|authentication|reset|recovery)\s+(?:code|pin|token)\b|(?:your|the)\s+(?:code|pin)\b|(?:code|pin)(?:\s*:|\s+is\b)|(?:use|enter)\s+(?:this\s+|the\s+)?(?:code|pin)\b|(?:do not|don't)\s+share\b)""",
         RegexOption.IGNORE_CASE
     )
     private val PHONE_SPAN_REGEX = Regex(
