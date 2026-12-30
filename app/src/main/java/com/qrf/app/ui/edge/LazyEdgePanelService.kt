@@ -40,6 +40,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -78,6 +80,7 @@ import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.qrf.app.QrfApplication
 import com.qrf.app.capture.InMemoryReplyCache
+import com.qrf.app.capture.QrfAlertNotifier
 import com.qrf.app.data.db.ConversationSummary
 import com.qrf.app.data.prefs.QrfPreferences
 import com.qrf.app.data.repo.MessageRepository
@@ -88,6 +91,7 @@ import com.qrf.app.ui.components.LaneBadge
 import com.qrf.app.ui.components.QrfIcons
 import com.qrf.app.ui.components.SourceAccountBadge
 import com.qrf.app.ui.components.displayLabel
+import com.qrf.app.ui.components.formatTimestamp
 import com.qrf.app.ui.components.nextMode
 import com.qrf.app.ui.lock.AppLockPolicy
 import com.qrf.app.ui.theme.QrfColors
@@ -100,6 +104,12 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+
+enum class EdgePanelFilter(val label: String) {
+    ALL("All"),
+    URGENT("Urgent"),
+    WORK("Work")
+}
 
 sealed interface EdgePanelState {
     data object BlankLocked : EdgePanelState
@@ -121,6 +131,31 @@ sealed interface EdgePanelState {
                 focusMode = focusMode
             )
         }
+
+        fun filterConversations(
+            conversations: List<ConversationSummary>,
+            filter: EdgePanelFilter,
+            nowMs: Long = System.currentTimeMillis()
+        ): List<ConversationSummary> = conversations
+            .asSequence()
+            .filter { summary ->
+                val snoozedUntil = summary.conversation.snoozedUntil
+                snoozedUntil == null || snoozedUntil <= nowMs
+            }
+            .filter { summary ->
+                when (filter) {
+                    EdgePanelFilter.ALL -> true
+                    EdgePanelFilter.URGENT ->
+                        summary.conversation.lane == Lane.URGENT ||
+                            (!summary.conversation.laneOverridden && summary.hasUrgentMessage)
+                    EdgePanelFilter.WORK -> summary.conversation.lane == Lane.WORK
+                }
+            }
+            .sortedWith(
+                compareByDescending<ConversationSummary> { it.conversation.pinned }
+                    .thenByDescending { it.conversation.lastMessageAt }
+            )
+            .toList()
     }
 }
 
@@ -362,6 +397,10 @@ class LazyEdgePanelService : Service() {
                         onOpenApp = {
                             closePanel()
                             launchMainActivity()
+                        },
+                        onOpenConversation = { conversationId ->
+                            closePanel()
+                            launchMainActivity(conversationId)
                         }
                     )
                 }
@@ -427,9 +466,14 @@ class LazyEdgePanelService : Service() {
         owner?.onDestroy()
     }
 
-    private fun launchMainActivity() {
+    private fun launchMainActivity(conversationId: Long? = null) {
         val intent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
+            if (conversationId != null && conversationId > 0L) {
+                putExtra(QrfAlertNotifier.EXTRA_CONVERSATION_ID, conversationId)
+            }
         }
         runCatching { startActivity(intent) }
     }
@@ -460,7 +504,8 @@ private fun EdgePanelOverlayContent(
     replyCache: InMemoryReplyCache,
     onClose: () -> Unit,
     onUnlock: () -> Unit,
-    onOpenApp: () -> Unit
+    onOpenApp: () -> Unit,
+    onOpenConversation: (Long) -> Unit
 ) {
     val settings by preferences.settings.collectAsState()
     val conversationsFlow = remember(settings.appLockEnabled, repository) {
@@ -516,7 +561,8 @@ private fun EdgePanelOverlayContent(
                 replyCache = replyCache,
                 onCycleFocus = { preferences.focusMode = state.focusMode.nextMode() },
                 onClose = onClose,
-                onOpenApp = onOpenApp
+                onOpenApp = onOpenApp,
+                onOpenConversation = onOpenConversation
             )
         }
     }
@@ -530,17 +576,15 @@ private fun UnlockedEdgeDrawer(
     replyCache: InMemoryReplyCache,
     onCycleFocus: () -> Unit,
     onClose: () -> Unit,
-    onOpenApp: () -> Unit
+    onOpenApp: () -> Unit,
+    onOpenConversation: (Long) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val priorityThreads = remember(state.conversations) {
-        val urgentOrWork = state.conversations.filter {
-            it.conversation.lane == Lane.URGENT ||
-                it.conversation.lane == Lane.WORK ||
-                (!it.conversation.laneOverridden && it.hasUrgentMessage)
-        }
-        (urgentOrWork.ifEmpty { state.conversations }).take(6)
+    var selectedFilter by remember { mutableStateOf(EdgePanelFilter.ALL) }
+    val nowMs = remember(state.conversations) { System.currentTimeMillis() }
+    val filteredThreads = remember(state.conversations, selectedFilter, nowMs) {
+        EdgePanelState.filterConversations(state.conversations, selectedFilter, nowMs)
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -593,9 +637,45 @@ private fun UnlockedEdgeDrawer(
                 }
                 HorizontalDivider(color = QrfColors.Border)
 
-                if (priorityThreads.isEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    EdgePanelFilter.entries.forEach { filter ->
+                        val selected = selectedFilter == filter
+                        FilterChip(
+                            selected = selected,
+                            onClick = { selectedFilter = filter },
+                            label = {
+                                Text(
+                                    text = filter.label,
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = QrfColors.Surface,
+                                labelColor = QrfColors.TextSecondary,
+                                selectedContainerColor = QrfColors.AccentPrimaryMuted,
+                                selectedLabelColor = QrfColors.AccentPrimary
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = selected,
+                                borderColor = QrfColors.Border,
+                                selectedBorderColor = QrfColors.AccentPrimary.copy(alpha = 0.45f)
+                            )
+                        )
+                    }
+                }
+
+                if (filteredThreads.isEmpty()) {
+                    val emptyText = when (selectedFilter) {
+                        EdgePanelFilter.ALL -> "No messages yet."
+                        EdgePanelFilter.URGENT -> "No urgent threads."
+                        EdgePanelFilter.WORK -> "No work threads."
+                    }
                     Text(
-                        text = "No priority threads yet.",
+                        text = emptyText,
                         style = MaterialTheme.typography.bodyMedium,
                         color = QrfColors.TextSecondary
                     )
@@ -604,11 +684,11 @@ private fun UnlockedEdgeDrawer(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(priorityThreads, key = { it.conversation.id }) { summary ->
+                        items(filteredThreads, key = { it.conversation.id }) { summary ->
                             EdgeThreadCard(
                                 summary = summary,
                                 replyCache = replyCache,
-                                onOpenApp = onOpenApp,
+                                onOpenConversation = { onOpenConversation(summary.conversation.id) },
                                 onCopyOtp = {
                                     scope.launch {
                                         val latestOtp = repository.observeMessages(summary.conversation.id)
@@ -641,7 +721,7 @@ private fun UnlockedEdgeDrawer(
 private fun EdgeThreadCard(
     summary: ConversationSummary,
     replyCache: InMemoryReplyCache,
-    onOpenApp: () -> Unit,
+    onOpenConversation: () -> Unit,
     onCopyOtp: () -> Unit
 ) {
     val context = LocalContext.current
@@ -658,18 +738,28 @@ private fun EdgeThreadCard(
         border = BorderStroke(1.dp, QrfColors.Border),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onOpenApp)
+            .clickable(onClick = onOpenConversation)
     ) {
         Column(
             modifier = Modifier.padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 SourceAccountBadge(badge = summary.sourceBadge)
                 LaneBadge(lane = summary.conversation.lane)
+                Spacer(modifier = Modifier.weight(1f))
+                val timestamp = formatTimestamp(summary.conversation.lastMessageAt)
+                if (timestamp.isNotEmpty()) {
+                    Text(
+                        text = timestamp,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = QrfColors.TextSecondary
+                    )
+                }
             }
             Text(
                 text = summary.conversation.title,
