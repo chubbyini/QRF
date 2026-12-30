@@ -19,9 +19,11 @@ import com.qrf.app.domain.calls.WhatsAppCallInput
 import com.qrf.app.domain.model.CallDecision
 import com.qrf.app.domain.model.FocusMode
 import com.qrf.app.domain.parser.NotificationInput
+import com.qrf.app.domain.parser.NotificationParseSupport
 import com.qrf.app.domain.parser.StyleMessage
 import com.qrf.app.domain.triage.DeletionDetector
 import com.qrf.app.ui.widget.SojournerWidgetProvider
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -227,7 +229,12 @@ class QrfNotificationListenerService : NotificationListenerService() {
                                 captureDisabled = outcome.captureDisabled,
                                 isGroupSummary = input.isGroupSummary,
                                 packageName = input.packageName,
-                                isGroupConversationExtra = input.extras["isGroupConversation"]
+                                isGroupConversationExtra = input.extras["isGroupConversation"],
+                                channelId = input.extras["channelId"],
+                                conversationTitle = input.conversationTitle,
+                                title = input.title,
+                                messageSenders = input.messages.map { it.sender },
+                                sbnTag = input.extras["sbnTag"]
                             )
                         ) {
                             val defaultCountryCode = container.callRepository.resolveEffectiveCountryCode()
@@ -436,6 +443,7 @@ class QrfNotificationListenerService : NotificationListenerService() {
             }
             sbn.key?.takeIf { it.isNotBlank() }?.let { put("key", it) }
             sbn.tag?.trim()?.takeIf { it.isNotEmpty() }?.let { put("sbnTag", it) }
+            notification.channelId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("channelId", it) }
         }
 
         return NotificationInput(
@@ -563,13 +571,42 @@ class QrfNotificationListenerService : NotificationListenerService() {
             captureDisabled: Boolean,
             isGroupSummary: Boolean,
             packageName: String,
-            isGroupConversationExtra: String?
-        ): Boolean =
-            !outcomeSkipped &&
-                !captureDisabled &&
-                !isGroupSummary &&
-                WhatsAppCallDetector.isSupportedPackage(packageName) &&
-                isGroupConversationExtra != "true"
+            isGroupConversationExtra: String?,
+            channelId: String? = null,
+            conversationTitle: String? = null,
+            title: String? = null,
+            messageSenders: List<String> = emptyList(),
+            sbnTag: String? = null
+        ): Boolean {
+            if (outcomeSkipped ||
+                captureDisabled ||
+                isGroupSummary ||
+                !WhatsAppCallDetector.isSupportedPackage(packageName)
+            ) {
+                return false
+            }
+            if (isGroupConversationExtra == "true") return false
+            if (channelId?.lowercase(Locale.ROOT)?.contains("group") == true) return false
+            if (sbnTag?.lowercase(Locale.ROOT)?.endsWith("@g.us") == true) return false
+
+            val normalizedSenders = messageSenders
+                .map { it.trim().lowercase(Locale.ROOT) }
+                .filter { it.isNotEmpty() }
+            if (normalizedSenders.distinct().size > 1) return false
+
+            val cleanedConversationTitle = NotificationParseSupport.stripTrailingMessageCount(conversationTitle)
+            if (cleanedConversationTitle.isNotEmpty()) {
+                if (normalizedSenders.isEmpty()) return false
+                val normalizedConversationTitle = cleanedConversationTitle.lowercase(Locale.ROOT)
+                if (normalizedSenders.any { it != normalizedConversationTitle }) return false
+                val cleanedTitle = NotificationParseSupport.stripTrailingMessageCount(title)
+                if (cleanedTitle.startsWith("$cleanedConversationTitle:")) return false
+            }
+
+            if (normalizedSenders.isEmpty() && title?.contains(": ") == true) return false
+
+            return true
+        }
 
         internal fun shouldCancelUnparsedNotification(
             focusMode: FocusMode,

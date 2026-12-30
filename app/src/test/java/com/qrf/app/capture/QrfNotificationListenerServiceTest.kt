@@ -535,4 +535,128 @@ class QrfNotificationListenerServiceTest {
             )
         )
     }
+
+    @Test
+    fun `shouldCacheCallerReply rejects group chats across channelId, sbnTag, senders, conversationTitle, and flat title`() {
+        // 1. Exact Galaxy J8 group-chat shape: channelId = "group_chat_defaults_2", isGroupConversationExtra = null
+        assertFalse(
+            QrfNotificationListenerService.shouldCacheCallerReply(
+                outcomeSkipped = false,
+                captureDisabled = false,
+                isGroupSummary = false,
+                packageName = "com.whatsapp",
+                isGroupConversationExtra = null,
+                channelId = "group_chat_defaults_2",
+                conversationTitle = "Ops Team (3 messages)",
+                title = "Ops Team: Ada",
+                messageSenders = listOf("Ada")
+            )
+        )
+
+        // 2. Group chat with channelId = null and isGroupConversationExtra = null where conversationTitle != sender
+        assertFalse(
+            QrfNotificationListenerService.shouldCacheCallerReply(
+                outcomeSkipped = false,
+                captureDisabled = false,
+                isGroupSummary = false,
+                packageName = "com.whatsapp",
+                isGroupConversationExtra = null,
+                channelId = null,
+                conversationTitle = "Family",
+                title = "Bob",
+                messageSenders = listOf("Bob")
+            )
+        )
+
+        // 3. Group chat with non-blank conversationTitle and empty messageSenders (fail-closed)
+        assertFalse(
+            QrfNotificationListenerService.shouldCacheCallerReply(
+                outcomeSkipped = false,
+                captureDisabled = false,
+                isGroupSummary = false,
+                packageName = "com.whatsapp",
+                isGroupConversationExtra = null,
+                channelId = null,
+                conversationTitle = "Family",
+                title = "Family",
+                messageSenders = emptyList()
+            )
+        )
+
+        // 4. Multi-sender notification
+        assertFalse(
+            QrfNotificationListenerService.shouldCacheCallerReply(
+                outcomeSkipped = false,
+                captureDisabled = false,
+                isGroupSummary = false,
+                packageName = "com.whatsapp",
+                isGroupConversationExtra = null,
+                channelId = "individual_chat_defaults_1",
+                conversationTitle = "Ada",
+                title = "Ada",
+                messageSenders = listOf("Ada", "Bob")
+            )
+        )
+
+        // 5. @g.us sbnTag
+        assertFalse(
+            QrfNotificationListenerService.shouldCacheCallerReply(
+                outcomeSkipped = false,
+                captureDisabled = false,
+                isGroupSummary = false,
+                packageName = "com.whatsapp",
+                isGroupConversationExtra = null,
+                channelId = null,
+                conversationTitle = null,
+                title = "Ada Obi",
+                messageSenders = listOf("Ada Obi"),
+                sbnTag = "120363012345678901@g.us"
+            )
+        )
+
+        // 6. Flat "Family: Bob" title with empty messageSenders
+        assertFalse(
+            QrfNotificationListenerService.shouldCacheCallerReply(
+                outcomeSkipped = false,
+                captureDisabled = false,
+                isGroupSummary = false,
+                packageName = "com.whatsapp",
+                isGroupConversationExtra = null,
+                channelId = null,
+                conversationTitle = null,
+                title = "Family: Bob",
+                messageSenders = emptyList()
+            )
+        )
+
+        // 7a. Real 1:1 WhatsApp chat with null conversationTitle
+        assertTrue(
+            QrfNotificationListenerService.shouldCacheCallerReply(
+                outcomeSkipped = false,
+                captureDisabled = false,
+                isGroupSummary = false,
+                packageName = "com.whatsapp",
+                isGroupConversationExtra = null,
+                channelId = "individual_chat_defaults_1",
+                conversationTitle = null,
+                title = "Ada Obi",
+                messageSenders = listOf("Ada Obi")
+            )
+        )
+
+        // 7b. Real 1:1 WhatsApp chat where conversationTitle = "Ada Obi (2 messages)" and sender = "Ada Obi"
+        assertTrue(
+            QrfNotificationListenerService.shouldCacheCallerReply(
+                outcomeSkipped = false,
+                captureDisabled = false,
+                isGroupSummary = false,
+                packageName = "com.whatsapp",
+                isGroupConversationExtra = null,
+                channelId = "individual_chat_defaults_1",
+                conversationTitle = "Ada Obi (2 messages)",
+                title = "Ada Obi",
+                messageSenders = listOf("Ada Obi")
+            )
+        )
+    }
 }
