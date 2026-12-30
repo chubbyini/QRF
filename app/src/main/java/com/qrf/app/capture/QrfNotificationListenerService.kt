@@ -234,7 +234,9 @@ class QrfNotificationListenerService : NotificationListenerService() {
                                 conversationTitle = input.conversationTitle,
                                 title = input.title,
                                 messageSenders = input.messages.map { it.sender },
-                                sbnTag = input.extras["sbnTag"]
+                                sbnTag = input.extras["sbnTag"],
+                                shortcutId = input.extras["shortcutId"],
+                                conversationId = input.extras["conversationId"]
                             )
                         ) {
                             val defaultCountryCode = container.callRepository.resolveEffectiveCountryCode()
@@ -576,7 +578,9 @@ class QrfNotificationListenerService : NotificationListenerService() {
             conversationTitle: String? = null,
             title: String? = null,
             messageSenders: List<String> = emptyList(),
-            sbnTag: String? = null
+            sbnTag: String? = null,
+            shortcutId: String? = null,
+            conversationId: String? = null
         ): Boolean {
             if (outcomeSkipped ||
                 captureDisabled ||
@@ -587,20 +591,28 @@ class QrfNotificationListenerService : NotificationListenerService() {
             }
             if (isGroupConversationExtra == "true") return false
             if (channelId?.lowercase(Locale.ROOT)?.contains("group") == true) return false
-            if (sbnTag?.lowercase(Locale.ROOT)?.endsWith("@g.us") == true) return false
+            if (listOfNotNull(sbnTag, shortcutId, conversationId).any {
+                    it.trim().lowercase(Locale.ROOT).contains("@g.us")
+                }
+            ) {
+                return false
+            }
 
+            if (messageSenders.any { it.isBlank() }) return false
             val normalizedSenders = messageSenders
                 .map { it.trim().lowercase(Locale.ROOT) }
-                .filter { it.isNotEmpty() }
             if (normalizedSenders.distinct().size > 1) return false
 
+            val cleanedTitle = NotificationParseSupport.stripTrailingMessageCount(title)
             val cleanedConversationTitle = NotificationParseSupport.stripTrailingMessageCount(conversationTitle)
             if (cleanedConversationTitle.isNotEmpty()) {
                 if (normalizedSenders.isEmpty()) return false
                 val normalizedConversationTitle = cleanedConversationTitle.lowercase(Locale.ROOT)
                 if (normalizedSenders.any { it != normalizedConversationTitle }) return false
-                val cleanedTitle = NotificationParseSupport.stripTrailingMessageCount(title)
-                if (cleanedTitle.startsWith("$cleanedConversationTitle:")) return false
+                if (cleanedTitle.startsWith("$cleanedConversationTitle:", ignoreCase = true)) return false
+            } else if (normalizedSenders.isNotEmpty() && cleanedTitle.isNotEmpty()) {
+                val normalizedTitle = cleanedTitle.lowercase(Locale.ROOT)
+                if (normalizedSenders.any { it != normalizedTitle }) return false
             }
 
             if (normalizedSenders.isEmpty() && title?.contains(": ") == true) return false

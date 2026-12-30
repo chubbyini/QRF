@@ -658,5 +658,66 @@ class QrfNotificationListenerServiceTest {
                 messageSenders = listOf("Ada Obi")
             )
         )
+
+        // 8a. Group chat with conversationTitle = null and title = "Ops Team: Ada" != sender "Ada"
+        assertFalse(
+            QrfNotificationListenerService.shouldCacheCallerReply(
+                outcomeSkipped = false,
+                captureDisabled = false,
+                isGroupSummary = false,
+                packageName = "com.whatsapp",
+                isGroupConversationExtra = null,
+                channelId = null,
+                conversationTitle = null,
+                title = "Ops Team: Ada",
+                messageSenders = listOf("Ada")
+            )
+        )
+
+        // 8b. Group chat with conversationTitle = null and title = "Family" != sender "Bob"
+        assertFalse(
+            QrfNotificationListenerService.shouldCacheCallerReply(
+                outcomeSkipped = false,
+                captureDisabled = false,
+                isGroupSummary = false,
+                packageName = "com.whatsapp",
+                isGroupConversationExtra = null,
+                channelId = null,
+                conversationTitle = null,
+                title = "Family",
+                messageSenders = listOf("Bob")
+            )
+        )
+
+        // 9. Mixed blank + named sender in messageSenders
+        assertFalse(
+            QrfNotificationListenerService.shouldCacheCallerReply(
+                outcomeSkipped = false,
+                captureDisabled = false,
+                isGroupSummary = false,
+                packageName = "com.whatsapp",
+                isGroupConversationExtra = null,
+                channelId = "individual_chat_defaults_1",
+                conversationTitle = "Ada Obi",
+                title = "Ada Obi",
+                messageSenders = listOf("Ada Obi", "")
+            )
+        )
+
+        // 10. @g.us in shortcutId and WhatsApp Business group rejection
+        assertFalse(
+            QrfNotificationListenerService.shouldCacheCallerReply(
+                outcomeSkipped = false,
+                captureDisabled = false,
+                isGroupSummary = false,
+                packageName = "com.whatsapp.w4b",
+                isGroupConversationExtra = null,
+                channelId = null,
+                conversationTitle = null,
+                title = "Ada Obi",
+                messageSenders = listOf("Ada Obi"),
+                shortcutId = "120363012345678901@g.us"
+            )
+        )
     }
 }
