@@ -38,8 +38,14 @@ class QrfAlertNotifier(
             ).apply {
                 description = spec.description
                 lockscreenVisibility = spec.lockscreenVisibility
+                setShowBadge(spec.showBadge)
                 if (spec.enableVibration) {
                     enableVibration(true)
+                } else {
+                    enableVibration(false)
+                }
+                if (!spec.enableSound) {
+                    setSound(null, null)
                 }
                 spec.vibrationPattern?.let { vibrationPattern = it }
             }
@@ -221,7 +227,9 @@ class QrfAlertNotifier(
         val description: String,
         val lockscreenVisibility: Int,
         val enableVibration: Boolean = false,
-        val vibrationPattern: LongArray? = null
+        val vibrationPattern: LongArray? = null,
+        val showBadge: Boolean = true,
+        val enableSound: Boolean = true
     )
 
     data class BackupReminderSpec(
@@ -242,6 +250,7 @@ class QrfAlertNotifier(
         const val CHANNEL_SNOOZE = "qrf_snooze"
         const val CHANNEL_SITREP = "qrf_sitrep"
         const val CHANNEL_BACKUP_REMINDERS = "qrf_backup_reminders"
+        const val CHANNEL_KEEP_ALIVE = "qrf_guard_service"
         const val EXTRA_CONVERSATION_ID = "com.qrf.app.extra.CONVERSATION_ID"
 
         val STATUS_ICON_RES: Int = R.drawable.ic_qrf_status_compass
@@ -283,6 +292,16 @@ class QrfAlertNotifier(
                 importance = NotificationManager.IMPORTANCE_DEFAULT,
                 description = "Periodic reminders to export an offline encrypted backup before retention pruning",
                 lockscreenVisibility = NotificationCompat.VISIBILITY_PRIVATE
+            ),
+            ChannelSpec(
+                id = CHANNEL_KEEP_ALIVE,
+                nameResId = R.string.channel_keep_alive_name,
+                importance = NotificationManager.IMPORTANCE_MIN,
+                description = "Low-priority foreground guard keeping notification capture and call screening responsive",
+                lockscreenVisibility = NotificationCompat.VISIBILITY_SECRET,
+                enableVibration = false,
+                showBadge = false,
+                enableSound = false
             )
         )
 

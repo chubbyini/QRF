@@ -9,13 +9,20 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class QrfNotificationListenerServiceTest {
+
+    @After
+    fun tearDown() {
+        QrfNotificationListenerService.resetTelemetryForTest()
+    }
 
     @Test
     fun `handleNotificationRemoved ignores user swipe-away, app cancel, and listener cancel reasons`() {
@@ -165,4 +172,48 @@ class QrfNotificationListenerServiceTest {
             // Reused sbn.key can now be screened again.
             assertTrue(activeKeys.add("reused-wa-key"))
         }
+
+    @Test
+    fun `telemetry state tracks listener binding, capture timestamp, and non-PII ingest error`() {
+        QrfNotificationListenerService.resetTelemetryForTest()
+
+        assertFalse(QrfNotificationListenerService.isListenerBound.value)
+        assertNull(QrfNotificationListenerService.lastCapturedAtMs.value)
+        assertNull(QrfNotificationListenerService.lastIngestError.value)
+
+        QrfNotificationListenerService.recordListenerConnected()
+        assertTrue(QrfNotificationListenerService.isListenerBound.value)
+
+        QrfNotificationListenerService.recordIngestFailure(IllegalStateException("sensitive message body"))
+        assertEquals("IllegalStateException", QrfNotificationListenerService.lastIngestError.value)
+        assertNull(QrfNotificationListenerService.lastCapturedAtMs.value)
+
+        QrfNotificationListenerService.recordIngestSuccess(9_876_543L)
+        assertEquals(9_876_543L, QrfNotificationListenerService.lastCapturedAtMs.value)
+        assertNull(QrfNotificationListenerService.lastIngestError.value)
+
+        QrfNotificationListenerService.recordListenerDisconnected()
+        assertFalse(QrfNotificationListenerService.isListenerBound.value)
+    }
+
+    @Test
+    fun `stale instance disconnect or destroy does not clear newer boundInstance`() {
+        QrfNotificationListenerService.resetTelemetryForTest()
+        val firstInstance = QrfNotificationListenerService()
+        val secondInstance = QrfNotificationListenerService()
+
+        QrfNotificationListenerService.recordListenerConnected(firstInstance)
+        assertTrue(QrfNotificationListenerService.isListenerBound.value)
+
+        QrfNotificationListenerService.recordListenerConnected(secondInstance)
+        assertTrue(QrfNotificationListenerService.isListenerBound.value)
+
+        // Stale disconnect/onDestroy from firstInstance must not clear secondInstance's binding.
+        QrfNotificationListenerService.recordListenerDisconnected(firstInstance)
+        assertTrue(QrfNotificationListenerService.isListenerBound.value)
+
+        // Current instance disconnect/onDestroy clears the binding.
+        QrfNotificationListenerService.recordListenerDisconnected(secondInstance)
+        assertFalse(QrfNotificationListenerService.isListenerBound.value)
+    }
 }

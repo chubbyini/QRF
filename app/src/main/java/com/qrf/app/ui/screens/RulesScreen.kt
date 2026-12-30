@@ -69,6 +69,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.qrf.app.capture.NotificationHealthMonitor
 import com.qrf.app.capture.QrfAlertNotifier
+import com.qrf.app.capture.QrfKeepAliveService
+import com.qrf.app.capture.QrfNotificationListenerService
 import com.qrf.app.data.db.SourceAccountEntity
 import com.qrf.app.data.db.TriageRuleEntity
 import com.qrf.app.data.prefs.QrfPreferences
@@ -82,6 +84,7 @@ import com.qrf.app.ui.components.QrfCard
 import com.qrf.app.ui.components.QrfIcons
 import com.qrf.app.ui.components.StatusPill
 import com.qrf.app.ui.components.displayLabel
+import com.qrf.app.ui.components.formatFullTimestamp
 import com.qrf.app.ui.edge.LazyEdgePanelService
 import com.qrf.app.ui.lock.canAuthenticateWithDevice
 import com.qrf.app.ui.theme.QrfColors
@@ -542,6 +545,15 @@ fun RulesScreen(
                         context.startActivity(NotificationHealthMonitor.notificationListenerSettingsIntent())
                     }
                 },
+                onReconnectListener = {
+                    QrfNotificationListenerService.requestRebindIfEnabled(context)
+                    viewModel.refreshHealth()
+                },
+                onToggleBackgroundKeepAlive = { enabled ->
+                    viewModel.setBackgroundKeepAliveEnabled(enabled)
+                    QrfKeepAliveService.syncServiceState(context, enabled)
+                    viewModel.refreshHealth()
+                },
                 onOpenAppInfo = {
                     runCatching {
                         context.startActivity(NotificationHealthMonitor.appDetailsSettingsIntent(context))
@@ -554,8 +566,19 @@ fun RulesScreen(
                     }
                 },
                 onOpenBatterySettings = {
+                    val intent = if (state.healthStatus.batteryExempt) {
+                        NotificationHealthMonitor.batteryOptimizationSettingsIntent()
+                    } else {
+                        NotificationHealthMonitor.requestBatteryExemptionIntent(context)
+                    }
                     runCatching {
-                        context.startActivity(NotificationHealthMonitor.batteryOptimizationSettingsIntent())
+                        context.startActivity(intent)
+                    }.onFailure {
+                        runCatching {
+                            context.startActivity(
+                                NotificationHealthMonitor.batteryOptimizationSettingsIntent()
+                            )
+                        }
                     }
                 },
                 onOpenDndSettings = {
@@ -840,13 +863,16 @@ private fun HealthCheckCard(
     isAndroid13Plus: Boolean,
     onRefresh: () -> Unit,
     onOpenListenerSettings: () -> Unit,
+    onReconnectListener: () -> Unit,
+    onToggleBackgroundKeepAlive: (Boolean) -> Unit,
     onOpenAppInfo: () -> Unit,
     onRequestCallRole: () -> Unit,
     onOpenBatterySettings: () -> Unit,
     onOpenDndSettings: () -> Unit
 ) {
     val health = state.healthStatus
-    val overallHealthy = health.allHealthy
+    val listenerPausedByOs = health.listenerConnected && !health.listenerBound
+    val overallHealthy = health.allHealthy && !listenerPausedByOs
     val accent = if (overallHealthy) QrfColors.AccentHealthy else QrfColors.AccentWarning
     val badgeBg = if (overallHealthy) QrfColors.AccentHealthyMuted else QrfColors.AccentWarningMuted
 
@@ -893,12 +919,28 @@ private fun HealthCheckCard(
         Spacer(modifier = Modifier.height(10.dp))
         HealthRow(
             label = "Notification listener",
-            ok = health.listenerConnected,
+            ok = health.listenerConnected && health.listenerBound,
             okText = "Connected",
-            badText = "Off",
-            actionLabel = if (health.listenerConnected) "Manage" else "Enable",
-            onAction = onOpenListenerSettings
+            badText = if (listenerPausedByOs) "Paused by OS" else "Off",
+            actionLabel = when {
+                listenerPausedByOs -> "Reconnect"
+                health.listenerConnected -> "Manage"
+                else -> "Grant"
+            },
+            onAction = if (listenerPausedByOs) onReconnectListener else onOpenListenerSettings
         )
+        if (listenerPausedByOs) {
+            TextButton(
+                onClick = onOpenListenerSettings,
+                contentPadding = PaddingValues(0.dp)
+            ) {
+                Text(
+                    text = "Open Notification access settings",
+                    color = QrfColors.TextSecondary,
+                    style = MaterialTheme.typography.labelMedium
+                )
+            }
+        }
         Spacer(modifier = Modifier.height(8.dp))
         HealthRow(
             label = "Call screening role",
@@ -917,6 +959,44 @@ private fun HealthCheckCard(
             actionLabel = if (health.batteryExempt) "Manage" else "Allow",
             onAction = onOpenBatterySettings
         )
+        if (!health.batteryExempt) {
+            Text(
+                text = "Samsung One UI: Settings → Battery → Sleeping apps → Never sleeping apps → QRF",
+                style = MaterialTheme.typography.labelMedium,
+                color = QrfColors.TextSecondary,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Background Keep-Alive",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = QrfColors.TextPrimary
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                val keepAliveColor = if (health.keepAliveRunning) QrfColors.AccentHealthy else QrfColors.TextSecondary
+                val keepAliveBg = if (health.keepAliveRunning) QrfColors.AccentHealthyMuted else QrfColors.SurfaceElevated
+                StatusPill(
+                    text = if (health.keepAliveRunning) "Running" else "Stopped",
+                    textColor = keepAliveColor,
+                    backgroundColor = keepAliveBg
+                )
+            }
+            Switch(
+                checked = state.backgroundKeepAliveEnabled,
+                onCheckedChange = onToggleBackgroundKeepAlive,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = QrfColors.Background,
+                    checkedTrackColor = QrfColors.AccentPrimary
+                )
+            )
+        }
         Spacer(modifier = Modifier.height(8.dp))
         HealthRow(
             label = "Do Not Disturb access",
@@ -926,6 +1006,23 @@ private fun HealthCheckCard(
             actionLabel = if (health.dndAccessGranted) "Manage" else "Grant",
             onAction = onOpenDndSettings
         )
+        Spacer(modifier = Modifier.height(10.dp))
+        val captureTelemetry = health.lastCapturedAtMs?.let { ts ->
+            "Last captured: ${formatFullTimestamp(ts)}"
+        } ?: "Waiting for first notification"
+        Text(
+            text = captureTelemetry,
+            style = MaterialTheme.typography.labelMedium,
+            color = QrfColors.TextSecondary
+        )
+        health.lastIngestError?.let { err ->
+            Text(
+                text = "Last error: $err",
+                style = MaterialTheme.typography.labelMedium,
+                color = QrfColors.AccentDanger,
+                modifier = Modifier.padding(top = 2.dp)
+            )
+        }
 
         if (isAndroid13Plus && !health.listenerConnected) {
             Spacer(modifier = Modifier.height(12.dp))

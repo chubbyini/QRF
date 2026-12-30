@@ -10,4 +10,7 @@
     <string name="channel_snooze_name">Snooze Reminders</string>
     <string name="channel_sitrep_name">Daily SITREP</string>
     <string name="channel_backup_reminders_name">Backup Reminders</string>
+    <string name="channel_keep_alive_name">Background Guard Service</string>
+    <string name="keep_alive_notification_title">QRF Active</string>
+    <string name="keep_alive_notification_text">Offline message &amp; call guard running</string>
 </resources>

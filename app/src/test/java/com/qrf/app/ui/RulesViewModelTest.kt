@@ -292,6 +292,30 @@ class RulesViewModelTest {
         assertEquals(null, viewModel.uiState.value.backupErrorMessage)
     }
 
+    @Test
+    fun `backgroundKeepAliveEnabled defaults to true and updates preferences and uiState`() = runTest(testDispatcher) {
+        val viewModel = RulesViewModel(
+            repository = repository,
+            preferences = preferences,
+            healthStatus = healthFlow,
+            onRefreshHealth = { refreshCalls++ },
+            scope = backgroundScope
+        )
+        runCurrent()
+
+        assertTrue(viewModel.uiState.value.backgroundKeepAliveEnabled)
+
+        viewModel.setBackgroundKeepAliveEnabled(false)
+        runCurrent()
+        assertFalse(preferences.backgroundKeepAliveEnabled)
+        assertFalse(viewModel.uiState.value.backgroundKeepAliveEnabled)
+
+        viewModel.setBackgroundKeepAliveEnabled(true)
+        runCurrent()
+        assertTrue(preferences.backgroundKeepAliveEnabled)
+        assertTrue(viewModel.uiState.value.backgroundKeepAliveEnabled)
+    }
+
     private class InMemoryKeyValueStore : KeyValueStore {
         private val data = mutableMapOf<String, String>()
         override fun getString(key: String): String? = data[key]
