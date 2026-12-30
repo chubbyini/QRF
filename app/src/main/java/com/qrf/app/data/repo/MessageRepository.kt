@@ -40,7 +40,8 @@ data class IngestOutcome(
     val vipBody: String? = null,
     val vipSourceBadge: String? = null,
     val threadTitles: Set<String> = emptySet(),
-    val senders: Set<String> = emptySet()
+    val senders: Set<String> = emptySet(),
+    val captureDisabled: Boolean = false
 )
 
 enum class QuickThreadRuleOutcome {
@@ -363,7 +364,8 @@ class MessageRepository internal constructor(
                 cancelOriginalOsNotification = false,
                 postQrfVipAlert = false,
                 redactLockscreen = settings.appLockEnabled,
-                skipped = true
+                skipped = true,
+                captureDisabled = true
             )
         }
 
@@ -405,7 +407,8 @@ class MessageRepository internal constructor(
                     cancelOriginalOsNotification = false,
                     postQrfVipAlert = false,
                     redactLockscreen = settings.appLockEnabled,
-                    skipped = true
+                    skipped = true,
+                    captureDisabled = true
                 )
             }
 

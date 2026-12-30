@@ -56,11 +56,7 @@ class InMemoryReplyCache(
         action: Notification.Action
     ) {
         if (packageName.isBlank() || action.actionIntent == null || action.remoteInputs.isNullOrEmpty()) return
-        val keys = buildSet {
-            threadTitle?.let { normalizeCallerKey(it) }?.takeIf { it.isNotEmpty() }?.let(::add)
-            sender?.let { normalizeCallerKey(it) }?.takeIf { it.isNotEmpty() }?.let(::add)
-            normalizedPhone?.let { normalizeCallerKey(it) }?.takeIf { it.isNotEmpty() }?.let(::add)
-        }
+        val keys = buildCallerKeys(threadTitle, sender, normalizedPhone)
         if (keys.isEmpty()) return
         synchronized(lock) {
             for (key in keys) {
@@ -117,14 +113,8 @@ class InMemoryReplyCache(
         replyText: String
     ): Boolean {
         if (packageName.isBlank() || replyText.isBlank()) return false
-        val candidateKeys = buildList {
-            normalizedPhone?.let { normalizeCallerKey(it) }?.takeIf { it.isNotEmpty() }?.let {
-                add(CallerCacheKey(packageName, profileId, it))
-            }
-            callerTitle?.let { normalizeCallerKey(it) }?.takeIf { it.isNotEmpty() }?.let {
-                add(CallerCacheKey(packageName, profileId, it))
-            }
-        }.distinct()
+        val candidateKeys = buildCandidateCallerKeys(callerTitle, normalizedPhone)
+            .map { CallerCacheKey(packageName, profileId, it) }
         if (candidateKeys.isEmpty()) return false
 
         val matched = synchronized(lock) {
@@ -176,5 +166,23 @@ class InMemoryReplyCache(
 
         internal fun normalizeCallerKey(raw: String): String =
             raw.trim().replace(WHITESPACE_REGEX, " ").lowercase(Locale.ROOT)
+
+        internal fun buildCallerKeys(
+            threadTitle: String?,
+            sender: String?,
+            normalizedPhone: String?
+        ): Set<String> = buildSet {
+            threadTitle?.let { normalizeCallerKey(it) }?.takeIf { it.isNotEmpty() }?.let(::add)
+            sender?.let { normalizeCallerKey(it) }?.takeIf { it.isNotEmpty() }?.let(::add)
+            normalizedPhone?.let { normalizeCallerKey(it) }?.takeIf { it.isNotEmpty() }?.let(::add)
+        }
+
+        internal fun buildCandidateCallerKeys(
+            callerTitle: String?,
+            normalizedPhone: String?
+        ): List<String> = buildList {
+            normalizedPhone?.let { normalizeCallerKey(it) }?.takeIf { it.isNotEmpty() }?.let(::add)
+            callerTitle?.let { normalizeCallerKey(it) }?.takeIf { it.isNotEmpty() }?.let(::add)
+        }.distinct()
     }
 }

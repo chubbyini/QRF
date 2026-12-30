@@ -330,6 +330,7 @@ fun CallsScreen(
                 enabled = state.whatsappCallScreeningEnabled,
                 declineByDefault = state.whatsappCallDeclineByDefault,
                 autoReplyEnabled = state.whatsappCallAutoReplyEnabled,
+                cooldownMinutes = state.autoSmsConfig.cooldownMinutes,
                 hasDndAccess = hasDndAccess,
                 onToggleEnabled = viewModel::setWhatsappCallScreeningEnabled,
                 onToggleDeclineByDefault = viewModel::setWhatsappCallDeclineByDefault,
@@ -1081,6 +1082,7 @@ private fun WhatsAppCallScreeningCard(
     enabled: Boolean,
     declineByDefault: Boolean,
     autoReplyEnabled: Boolean,
+    cooldownMinutes: Int,
     hasDndAccess: Boolean,
     onToggleEnabled: (Boolean) -> Unit,
     onToggleDeclineByDefault: (Boolean) -> Unit,
@@ -1172,7 +1174,7 @@ private fun WhatsAppCallScreeningCard(
                         color = QrfColors.TextPrimary
                     )
                     Text(
-                        text = "Replies with your Auto-SMS template when a recent chat notification is available (30m cooldown)",
+                        text = "Replies with your Auto-SMS template when a recent chat notification is available (${cooldownMinutes}m cooldown)",
                         style = MaterialTheme.typography.labelMedium,
                         color = QrfColors.TextSecondary
                     )
@@ -1299,12 +1301,16 @@ private fun ScreenedCallLogCard(
                     borderColor = QrfColors.AccentPrimary.copy(alpha = 0.25f)
                 )
             }
-            if (isWhatsApp && waPhone != null) {
+            val digits = waPhone?.filter { it.isDigit() }.orEmpty()
+            if (isWhatsApp && digits.isNotEmpty()) {
                 OutlinedButton(
                     onClick = {
-                        val digits = waPhone.filter { it.isDigit() }
-                        val encodedText = Uri.encode(replyTemplate)
-                        val uri = Uri.parse("https://api.whatsapp.com/send?phone=$digits&text=$encodedText")
+                        if (digits.isEmpty()) return@OutlinedButton
+                        val uri = if (replyTemplate.isBlank()) {
+                            Uri.parse("https://api.whatsapp.com/send?phone=$digits")
+                        } else {
+                            Uri.parse("https://api.whatsapp.com/send?phone=$digits&text=${Uri.encode(replyTemplate)}")
+                        }
                         val targetPackage = if (waBadge == "WA Biz" || waBadge == "WA Biz Dual") {
                             "com.whatsapp.w4b"
                         } else {

@@ -280,6 +280,54 @@ class WhatsAppCallScreenerTest {
                 )
             )
         )
+
+        // Combined Galaxy J8 shape: voip_notification_6 + category="call" + isGroupSummary=true + no actions
+        val galaxyJ8SummaryCall = WhatsAppCallDetector.detect(
+            WhatsAppCallInput(
+                packageName = "com.whatsapp",
+                profileId = 0,
+                category = "call",
+                title = "Ada Obi",
+                text = "Incoming voice call",
+                actionLabels = emptyList(),
+                isGroupSummary = true,
+                channelId = "voip_notification_6"
+            )
+        )
+        assertNotNull(galaxyJ8SummaryCall)
+        assertEquals("Ada Obi", galaxyJ8SummaryCall!!.callerTitle)
+
+        // individual_chat_* summary must be rejected even if text mentions a call.
+        assertNull(
+            WhatsAppCallDetector.detect(
+                WhatsAppCallInput(
+                    packageName = "com.whatsapp",
+                    profileId = 0,
+                    category = null,
+                    title = "Ada Obi",
+                    text = "Incoming voice call",
+                    actionLabels = emptyList(),
+                    isGroupSummary = true,
+                    channelId = "individual_chat_1"
+                )
+            )
+        )
+
+        // isOngoingCall returns false for isGroupSummary=true with "Ongoing call" text when category=null & channelId=null.
+        assertFalse(
+            WhatsAppCallDetector.isOngoingCall(
+                WhatsAppCallInput(
+                    packageName = "com.whatsapp",
+                    profileId = 0,
+                    category = null,
+                    title = "Ada Obi",
+                    text = "Ongoing call",
+                    actionLabels = emptyList(),
+                    isGroupSummary = true,
+                    channelId = null
+                )
+            )
+        )
     }
 
     @Test

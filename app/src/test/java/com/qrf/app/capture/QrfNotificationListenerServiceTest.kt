@@ -286,56 +286,56 @@ class QrfNotificationListenerServiceTest {
     }
 
     @Test
-    fun `shouldCancelSummaryOrUnparsed clears non-ongoing non-call notifications in SILENT and summaries when dismissOriginalsGlobal`() {
+    fun `shouldCancelUnparsedNotification only cancels non-summary non-ongoing non-call unparsed notifications in SILENT when capture enabled`() {
         assertFalse(
-            QrfNotificationListenerService.shouldCancelSummaryOrUnparsed(
+            QrfNotificationListenerService.shouldCancelUnparsedNotification(
                 focusMode = com.qrf.app.domain.model.FocusMode.SILENT,
-                dismissOriginalsGlobal = false,
+                captureDisabled = true,
+                isGroupSummary = false,
+                isOngoing = false,
+                isCall = false
+            )
+        )
+        assertFalse(
+            QrfNotificationListenerService.shouldCancelUnparsedNotification(
+                focusMode = com.qrf.app.domain.model.FocusMode.SILENT,
+                captureDisabled = false,
+                isGroupSummary = true,
+                isOngoing = false,
+                isCall = false
+            )
+        )
+        assertFalse(
+            QrfNotificationListenerService.shouldCancelUnparsedNotification(
+                focusMode = com.qrf.app.domain.model.FocusMode.SILENT,
+                captureDisabled = false,
                 isGroupSummary = false,
                 isOngoing = true,
                 isCall = false
             )
         )
         assertFalse(
-            QrfNotificationListenerService.shouldCancelSummaryOrUnparsed(
+            QrfNotificationListenerService.shouldCancelUnparsedNotification(
                 focusMode = com.qrf.app.domain.model.FocusMode.SILENT,
-                dismissOriginalsGlobal = true,
-                isGroupSummary = true,
+                captureDisabled = false,
+                isGroupSummary = false,
                 isOngoing = false,
                 isCall = true
             )
         )
-        assertTrue(
-            QrfNotificationListenerService.shouldCancelSummaryOrUnparsed(
-                focusMode = com.qrf.app.domain.model.FocusMode.SILENT,
-                dismissOriginalsGlobal = false,
-                isGroupSummary = true,
-                isOngoing = false,
-                isCall = false
-            )
-        )
-        assertTrue(
-            QrfNotificationListenerService.shouldCancelSummaryOrUnparsed(
-                focusMode = com.qrf.app.domain.model.FocusMode.SILENT,
-                dismissOriginalsGlobal = false,
+        assertFalse(
+            QrfNotificationListenerService.shouldCancelUnparsedNotification(
+                focusMode = com.qrf.app.domain.model.FocusMode.ALL,
+                captureDisabled = false,
                 isGroupSummary = false,
                 isOngoing = false,
                 isCall = false
             )
         )
         assertTrue(
-            QrfNotificationListenerService.shouldCancelSummaryOrUnparsed(
-                focusMode = com.qrf.app.domain.model.FocusMode.ALL,
-                dismissOriginalsGlobal = true,
-                isGroupSummary = true,
-                isOngoing = false,
-                isCall = false
-            )
-        )
-        assertFalse(
-            QrfNotificationListenerService.shouldCancelSummaryOrUnparsed(
-                focusMode = com.qrf.app.domain.model.FocusMode.ALL,
-                dismissOriginalsGlobal = true,
+            QrfNotificationListenerService.shouldCancelUnparsedNotification(
+                focusMode = com.qrf.app.domain.model.FocusMode.SILENT,
+                captureDisabled = false,
                 isGroupSummary = false,
                 isOngoing = false,
                 isCall = false
@@ -344,7 +344,7 @@ class QrfNotificationListenerServiceTest {
     }
 
     @Test
-    fun `findOrphanedGroupSummaryKeys returns summary only when last child in same package, profile, and group is cancelled`() {
+    fun `findOrphanedGroupSummaryKeys returns summary only when last child in same package, profile, and group is cancelled and skips ongoing or call summaries`() {
         val summaryKey = "0|com.whatsapp|0|summary|1"
         val child1 = "0|com.whatsapp|1|child|1"
         val child2 = "0|com.whatsapp|2|child|1"
@@ -381,6 +381,158 @@ class QrfNotificationListenerServiceTest {
                 cancelledGroupKey = "grp_1",
                 activeEntries = siblingChildRemains
             ).isEmpty()
+        )
+
+        val ongoingSummary = listOf(
+            QrfNotificationListenerService.ActiveGroupEntry(
+                summaryKey,
+                "com.whatsapp",
+                0,
+                "grp_1",
+                isGroupSummary = true,
+                isOngoing = true,
+                isCall = false
+            ),
+            QrfNotificationListenerService.ActiveGroupEntry(child1, "com.whatsapp", 0, "grp_1", false)
+        )
+        assertTrue(
+            QrfNotificationListenerService.findOrphanedGroupSummaryKeys(
+                cancelledKey = child1,
+                cancelledPackageName = "com.whatsapp",
+                cancelledProfileId = 0,
+                cancelledGroupKey = "grp_1",
+                activeEntries = ongoingSummary
+            ).isEmpty()
+        )
+
+        val callSummary = listOf(
+            QrfNotificationListenerService.ActiveGroupEntry(
+                summaryKey,
+                "com.whatsapp",
+                0,
+                "grp_1",
+                isGroupSummary = true,
+                isOngoing = false,
+                isCall = true
+            ),
+            QrfNotificationListenerService.ActiveGroupEntry(child1, "com.whatsapp", 0, "grp_1", false)
+        )
+        assertTrue(
+            QrfNotificationListenerService.findOrphanedGroupSummaryKeys(
+                cancelledKey = child1,
+                cancelledPackageName = "com.whatsapp",
+                cancelledProfileId = 0,
+                cancelledGroupKey = "grp_1",
+                activeEntries = callSummary
+            ).isEmpty()
+        )
+    }
+
+    @Test
+    fun `tryRegisterActiveWhatsAppCall deduplicates summary and child notifications for the same caller identity`() {
+        val activeKeys = ConcurrentHashMap.newKeySet<String>()
+        val activeCallers = ConcurrentHashMap<String, String>()
+        val callerIdentity = "com.whatsapp:0:+2348012345678"
+
+        assertTrue(
+            QrfNotificationListenerService.tryRegisterActiveWhatsAppCall(
+                sbnKey = "wa-child-key",
+                callerIdentity = callerIdentity,
+                activeCallKeys = activeKeys,
+                activeCallCallers = activeCallers
+            )
+        )
+        // Summary notification for the same caller is tracked for lifecycle cleanup but does not re-screen.
+        assertFalse(
+            QrfNotificationListenerService.tryRegisterActiveWhatsAppCall(
+                sbnKey = "wa-summary-key",
+                callerIdentity = callerIdentity,
+                activeCallKeys = activeKeys,
+                activeCallCallers = activeCallers
+            )
+        )
+        assertTrue(activeKeys.contains("wa-child-key"))
+        assertTrue(activeKeys.contains("wa-summary-key"))
+
+        assertTrue(QrfNotificationListenerService.unregisterActiveWhatsAppCall("wa-child-key", activeKeys, activeCallers))
+        assertTrue(QrfNotificationListenerService.unregisterActiveWhatsAppCall("wa-summary-key", activeKeys, activeCallers))
+        assertFalse(activeCallers.containsValue(callerIdentity))
+
+        // After both keys are cleaned up, a new call from the same caller screens again.
+        assertTrue(
+            QrfNotificationListenerService.tryRegisterActiveWhatsAppCall(
+                sbnKey = "wa-next-call-key",
+                callerIdentity = callerIdentity,
+                activeCallKeys = activeKeys,
+                activeCallCallers = activeCallers
+            )
+        )
+    }
+
+    @Test
+    fun `shouldCacheCallerReply only allows non-skipped non-summary 1to1 WhatsApp notifications with capture enabled`() {
+        assertTrue(
+            QrfNotificationListenerService.shouldCacheCallerReply(
+                outcomeSkipped = false,
+                captureDisabled = false,
+                isGroupSummary = false,
+                packageName = "com.whatsapp",
+                isGroupConversationExtra = "false"
+            )
+        )
+        assertTrue(
+            QrfNotificationListenerService.shouldCacheCallerReply(
+                outcomeSkipped = false,
+                captureDisabled = false,
+                isGroupSummary = false,
+                packageName = "com.whatsapp.w4b",
+                isGroupConversationExtra = null
+            )
+        )
+        assertFalse(
+            QrfNotificationListenerService.shouldCacheCallerReply(
+                outcomeSkipped = false,
+                captureDisabled = false,
+                isGroupSummary = false,
+                packageName = "com.whatsapp",
+                isGroupConversationExtra = "true"
+            )
+        )
+        assertFalse(
+            QrfNotificationListenerService.shouldCacheCallerReply(
+                outcomeSkipped = false,
+                captureDisabled = false,
+                isGroupSummary = true,
+                packageName = "com.whatsapp",
+                isGroupConversationExtra = "false"
+            )
+        )
+        assertFalse(
+            QrfNotificationListenerService.shouldCacheCallerReply(
+                outcomeSkipped = false,
+                captureDisabled = true,
+                isGroupSummary = false,
+                packageName = "com.whatsapp",
+                isGroupConversationExtra = "false"
+            )
+        )
+        assertFalse(
+            QrfNotificationListenerService.shouldCacheCallerReply(
+                outcomeSkipped = true,
+                captureDisabled = false,
+                isGroupSummary = false,
+                packageName = "com.whatsapp",
+                isGroupConversationExtra = "false"
+            )
+        )
+        assertFalse(
+            QrfNotificationListenerService.shouldCacheCallerReply(
+                outcomeSkipped = false,
+                captureDisabled = false,
+                isGroupSummary = false,
+                packageName = "org.telegram.messenger",
+                isGroupConversationExtra = "false"
+            )
         )
     }
 }
