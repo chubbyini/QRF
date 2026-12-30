@@ -162,11 +162,18 @@ class WhatsAppCallSilencer internal constructor(
             val previousFilter = controller.currentInterruptionFilter()
             val alreadyMuted = previousFilter == INTERRUPTION_FILTER_NONE ||
                 previousFilter == INTERRUPTION_FILTER_ALARMS
-            if (!alreadyMuted && controller.setInterruptionFilter(INTERRUPTION_FILTER_ALARMS)) {
-                return SavedAudioState(previousInterruptionFilter = previousFilter)
-            }
-            if (alreadyMuted) {
-                return SavedAudioState()
+            val dndEngaged = alreadyMuted || controller.setInterruptionFilter(INTERRUPTION_FILTER_ALARMS)
+            if (dndEngaged) {
+                val previousRingVolume = controller.currentRingVolume()
+                val changedRingVolume = if (previousRingVolume > 0 && controller.setRingVolume(0)) {
+                    previousRingVolume
+                } else {
+                    null
+                }
+                return SavedAudioState(
+                    previousInterruptionFilter = if (alreadyMuted) null else previousFilter,
+                    previousRingVolume = changedRingVolume
+                )
             }
         }
 

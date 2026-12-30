@@ -219,4 +219,26 @@ class KeystoreEnvelopeAndPrefsTest {
         val reloaded = QrfPreferences(store, reloadedCipher)
         assertEquals("", reloaded.defaultCountryCode)
     }
+
+    @Test
+    fun `whatsappCallScreeningEnabled and backgroundKeepAliveEnabled default to true and persist explicit false`() {
+        val store = InMemoryKeyValueStore()
+        val cipher = CountingCipher()
+        val prefs = QrfPreferences(store, cipher)
+
+        assertTrue(prefs.whatsappCallScreeningEnabled)
+        assertTrue(prefs.backgroundKeepAliveEnabled)
+        assertTrue(prefs.settings.value.whatsappCallScreeningEnabled)
+        assertTrue(prefs.settings.value.backgroundKeepAliveEnabled)
+
+        prefs.whatsappCallScreeningEnabled = false
+        prefs.backgroundKeepAliveEnabled = false
+
+        assertFalse(prefs.whatsappCallScreeningEnabled)
+        assertFalse(prefs.backgroundKeepAliveEnabled)
+
+        val reloaded = QrfPreferences(store, CountingCipher())
+        assertFalse(reloaded.whatsappCallScreeningEnabled)
+        assertFalse(reloaded.backgroundKeepAliveEnabled)
+    }
 }

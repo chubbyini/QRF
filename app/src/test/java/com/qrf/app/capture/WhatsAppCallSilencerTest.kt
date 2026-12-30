@@ -171,6 +171,33 @@ class WhatsAppCallSilencerTest {
         }
 
     @Test
+    fun `DND granted mutes both interruption filter and STREAM_RING and restores both on call end`() =
+        runTest(StandardTestDispatcher()) {
+            val controller = FakeAudioMuteController(
+                dndGranted = true,
+                interruptionFilter = FakeAudioMuteController.FILTER_ALL,
+                ringVolume = 7
+            )
+            val silencer = WhatsAppCallSilencer(
+                controller = controller,
+                scope = backgroundScope,
+                safetyTimeoutMs = 90_000L
+            )
+
+            silencer.silenceCall("wa-call-1")
+            assertTrue(silencer.isMuted)
+            assertEquals(FakeAudioMuteController.FILTER_ALARMS, controller.interruptionFilter)
+            assertEquals(0, controller.ringVolume)
+            assertEquals(listOf(FakeAudioMuteController.FILTER_ALARMS), controller.appliedFilters)
+            assertEquals(listOf(0), controller.appliedRingVolumes)
+
+            silencer.onCallEnded("wa-call-1")
+            assertFalse(silencer.isMuted)
+            assertEquals(FakeAudioMuteController.FILTER_ALL, controller.interruptionFilter)
+            assertEquals(7, controller.ringVolume)
+        }
+
+    @Test
     fun `declineCall returns false when decline action throws`() = runTest(StandardTestDispatcher()) {
         val controller = FakeAudioMuteController(
             dndGranted = true,
