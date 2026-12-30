@@ -284,4 +284,103 @@ class QrfNotificationListenerServiceTest {
             QrfNotificationListenerService.listenerHintsForFocusMode(com.qrf.app.domain.model.FocusMode.SILENT)
         )
     }
+
+    @Test
+    fun `shouldCancelSummaryOrUnparsed clears non-ongoing non-call notifications in SILENT and summaries when dismissOriginalsGlobal`() {
+        assertFalse(
+            QrfNotificationListenerService.shouldCancelSummaryOrUnparsed(
+                focusMode = com.qrf.app.domain.model.FocusMode.SILENT,
+                dismissOriginalsGlobal = false,
+                isGroupSummary = false,
+                isOngoing = true,
+                isCall = false
+            )
+        )
+        assertFalse(
+            QrfNotificationListenerService.shouldCancelSummaryOrUnparsed(
+                focusMode = com.qrf.app.domain.model.FocusMode.SILENT,
+                dismissOriginalsGlobal = true,
+                isGroupSummary = true,
+                isOngoing = false,
+                isCall = true
+            )
+        )
+        assertTrue(
+            QrfNotificationListenerService.shouldCancelSummaryOrUnparsed(
+                focusMode = com.qrf.app.domain.model.FocusMode.SILENT,
+                dismissOriginalsGlobal = false,
+                isGroupSummary = true,
+                isOngoing = false,
+                isCall = false
+            )
+        )
+        assertTrue(
+            QrfNotificationListenerService.shouldCancelSummaryOrUnparsed(
+                focusMode = com.qrf.app.domain.model.FocusMode.SILENT,
+                dismissOriginalsGlobal = false,
+                isGroupSummary = false,
+                isOngoing = false,
+                isCall = false
+            )
+        )
+        assertTrue(
+            QrfNotificationListenerService.shouldCancelSummaryOrUnparsed(
+                focusMode = com.qrf.app.domain.model.FocusMode.ALL,
+                dismissOriginalsGlobal = true,
+                isGroupSummary = true,
+                isOngoing = false,
+                isCall = false
+            )
+        )
+        assertFalse(
+            QrfNotificationListenerService.shouldCancelSummaryOrUnparsed(
+                focusMode = com.qrf.app.domain.model.FocusMode.ALL,
+                dismissOriginalsGlobal = true,
+                isGroupSummary = false,
+                isOngoing = false,
+                isCall = false
+            )
+        )
+    }
+
+    @Test
+    fun `findOrphanedGroupSummaryKeys returns summary only when last child in same package, profile, and group is cancelled`() {
+        val summaryKey = "0|com.whatsapp|0|summary|1"
+        val child1 = "0|com.whatsapp|1|child|1"
+        val child2 = "0|com.whatsapp|2|child|1"
+        val otherProfileSummary = "10|com.whatsapp|0|summary|1"
+
+        val onlyOneChildLeft = listOf(
+            QrfNotificationListenerService.ActiveGroupEntry(summaryKey, "com.whatsapp", 0, "grp_1", true),
+            QrfNotificationListenerService.ActiveGroupEntry(child1, "com.whatsapp", 0, "grp_1", false),
+            QrfNotificationListenerService.ActiveGroupEntry(otherProfileSummary, "com.whatsapp", 10, "grp_1", true)
+        )
+        assertEquals(
+            listOf(summaryKey),
+            QrfNotificationListenerService.findOrphanedGroupSummaryKeys(
+                cancelledKey = child1,
+                cancelledPackageName = "com.whatsapp",
+                cancelledProfileId = 0,
+                cancelledGroupKey = "grp_1",
+                activeEntries = onlyOneChildLeft
+            )
+        )
+
+        val siblingChildRemains = onlyOneChildLeft + QrfNotificationListenerService.ActiveGroupEntry(
+            child2,
+            "com.whatsapp",
+            0,
+            "grp_1",
+            false
+        )
+        assertTrue(
+            QrfNotificationListenerService.findOrphanedGroupSummaryKeys(
+                cancelledKey = child1,
+                cancelledPackageName = "com.whatsapp",
+                cancelledProfileId = 0,
+                cancelledGroupKey = "grp_1",
+                activeEntries = siblingChildRemains
+            ).isEmpty()
+        )
+    }
 }

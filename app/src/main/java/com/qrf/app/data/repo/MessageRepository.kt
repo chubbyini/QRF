@@ -38,7 +38,9 @@ data class IngestOutcome(
     val vipConversationId: Long? = null,
     val vipTitle: String? = null,
     val vipBody: String? = null,
-    val vipSourceBadge: String? = null
+    val vipSourceBadge: String? = null,
+    val threadTitles: Set<String> = emptySet(),
+    val senders: Set<String> = emptySet()
 )
 
 enum class QuickThreadRuleOutcome {
@@ -587,7 +589,9 @@ class MessageRepository internal constructor(
                 vipConversationId = vipConversationId,
                 vipTitle = vipTitle,
                 vipBody = vipBody,
-                vipSourceBadge = vipSourceBadge
+                vipSourceBadge = vipSourceBadge,
+                threadTitles = parsedMessages.mapNotNullTo(LinkedHashSet()) { it.threadTitle.trim().takeIf(String::isNotEmpty) },
+                senders = parsedMessages.mapNotNullTo(LinkedHashSet()) { it.sender.trim().takeIf(String::isNotEmpty) }
             )
         }
         recordProcessedDeletionMarkers(newlyProcessedDeletionMarkers)

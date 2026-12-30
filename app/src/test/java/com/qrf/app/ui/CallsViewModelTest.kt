@@ -182,6 +182,17 @@ class CallsViewModelTest {
             assertFalse(preferences.whatsappCallDeclineByDefault)
             assertTrue(viewModel.uiState.value.whatsappCallScreeningEnabled)
             assertFalse(viewModel.uiState.value.whatsappCallDeclineByDefault)
+            assertFalse(viewModel.uiState.value.whatsappCallAutoReplyEnabled)
+
+            viewModel.setWhatsAppCallAutoReplyEnabled(true)
+            runCurrent()
+            assertTrue(preferences.whatsappCallAutoReplyEnabled)
+            assertTrue(viewModel.uiState.value.whatsappCallAutoReplyEnabled)
+
+            viewModel.setWhatsAppCallAutoReplyEnabled(false)
+            runCurrent()
+            assertFalse(preferences.whatsappCallAutoReplyEnabled)
+            assertFalse(viewModel.uiState.value.whatsappCallAutoReplyEnabled)
         }
 
     @Test

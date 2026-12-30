@@ -126,10 +126,24 @@ class WhatsAppCallScreenerTest {
                 WhatsAppCallInput(
                     packageName = "com.whatsapp",
                     profileId = 0,
-                    category = "call",
-                    title = "Ada",
+                    category = "msg",
+                    title = "2 messages",
                     text = "Incoming voice call",
-                    actionLabels = listOf("Decline", "Answer"),
+                    actionLabels = emptyList(),
+                    isGroupSummary = true,
+                    channelId = "group_chat_1"
+                )
+            )
+        )
+        assertNull(
+            WhatsAppCallDetector.detect(
+                WhatsAppCallInput(
+                    packageName = "com.whatsapp",
+                    profileId = 0,
+                    category = null,
+                    title = "WhatsApp",
+                    text = "3 messages from 2 chats",
+                    actionLabels = emptyList(),
                     isGroupSummary = true
                 )
             )
@@ -191,6 +205,78 @@ class WhatsAppCallScreenerTest {
                     title = "Ada",
                     text = "Video call",
                     actionLabels = listOf("Hang up")
+                )
+            )
+        )
+    }
+
+    @Test
+    fun `detects FLAG_GROUP_SUMMARY call notifications and ongoing call summaries while ignoring chat summaries`() {
+        val summaryCall = WhatsAppCallDetector.detect(
+            WhatsAppCallInput(
+                packageName = "com.whatsapp",
+                profileId = 0,
+                category = "call",
+                title = "Ada Obi",
+                text = "Incoming voice call",
+                actionLabels = listOf("Decline", "Answer"),
+                isGroupSummary = true
+            )
+        )
+        assertNotNull(summaryCall)
+        assertEquals("Ada Obi", summaryCall!!.callerTitle)
+
+        val voipSummaryCall = WhatsAppCallDetector.detect(
+            WhatsAppCallInput(
+                packageName = "com.whatsapp",
+                profileId = 0,
+                category = null,
+                title = "+2348012345678",
+                text = "Ringing",
+                actionLabels = emptyList(),
+                isGroupSummary = true,
+                channelId = "voip_notification_1"
+            )
+        )
+        assertNotNull(voipSummaryCall)
+        assertEquals("+2348012345678", voipSummaryCall!!.normalizedPhone)
+
+        val actionSummaryCall = WhatsAppCallDetector.detect(
+            WhatsAppCallInput(
+                packageName = "com.whatsapp.w4b",
+                profileId = 0,
+                category = null,
+                title = "Client",
+                text = null,
+                actionLabels = listOf("Decline", "Answer"),
+                isGroupSummary = true
+            )
+        )
+        assertNotNull(actionSummaryCall)
+
+        assertTrue(
+            WhatsAppCallDetector.isOngoingCall(
+                WhatsAppCallInput(
+                    packageName = "com.whatsapp",
+                    profileId = 0,
+                    category = "call",
+                    title = "Ada Obi",
+                    text = "Ongoing voice call",
+                    actionLabels = listOf("Hang up"),
+                    isGroupSummary = true
+                )
+            )
+        )
+        assertFalse(
+            WhatsAppCallDetector.isOngoingCall(
+                WhatsAppCallInput(
+                    packageName = "com.whatsapp",
+                    profileId = 0,
+                    category = "msg",
+                    title = "WhatsApp",
+                    text = "Ongoing voice call",
+                    actionLabels = listOf("Reply", "Mark as read"),
+                    isGroupSummary = true
                 )
             )
         )

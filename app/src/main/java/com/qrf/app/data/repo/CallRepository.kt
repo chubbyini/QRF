@@ -49,6 +49,14 @@ data class CallScreenOutcome(
         get() = autoSmsSlotToken != null
 }
 
+data class WhatsAppCallScreenOutcome(
+    val decision: CallDecision,
+    val logId: Long,
+    val shouldAutoReply: Boolean,
+    val replyTemplate: String,
+    val resolvedCall: DetectedWhatsAppCall
+)
+
 internal interface CallPersistence {
     suspend fun getAllEntries(): List<CallEntryEntity>
     suspend fun insertEntryIgnore(entry: CallEntryEntity): Long
@@ -323,7 +331,12 @@ class CallRepository internal constructor(
     suspend fun screenAndLogWhatsAppCall(
         call: DetectedWhatsAppCall,
         nowMs: Long = clockMs()
-    ): CallDecision {
+    ): CallDecision = screenAndLogWhatsAppCallWithOutcome(call, nowMs).decision
+
+    suspend fun screenAndLogWhatsAppCallWithOutcome(
+        call: DetectedWhatsAppCall,
+        nowMs: Long = clockMs()
+    ): WhatsAppCallScreenOutcome {
         val settings = preferences.settings.value
         val snapshot = cachedSnapshot ?: refreshSnapshot()
         val defaultCountryCode = resolveEffectiveCountryCode(settings.defaultCountryCode)
@@ -339,6 +352,9 @@ class CallRepository internal constructor(
         }
 
         val logKey = resolvedCall.normalizedCallLogKey
+        val isBlocked = snapshot.blockRuleEntries.any { entry ->
+            WhatsAppCallScreener.matchesEntry(resolvedCall, entry, defaultCountryCode)
+        }
         return callStateMutex.withLock {
             val recentTimestamps = if (settings.repeatCallerConfig.enabled) {
                 val windowMs = settings.repeatCallerConfig.windowMinutes.coerceAtLeast(1).toLong() * MILLIS_PER_MINUTE
@@ -361,7 +377,21 @@ class CallRepository internal constructor(
                 defaultCountryCode = defaultCountryCode
             )
 
-            persistence.insertLog(
+            val replyTemplate = settings.autoSmsConfig.template.trim()
+            val cooldownMs = settings.autoSmsConfig.cooldownMinutes.coerceAtLeast(0).toLong() * MILLIS_PER_MINUTE
+            val lastAutoReplyAt = if (settings.whatsappCallAutoReplyEnabled && !isBlocked) {
+                persistence.getLastAutoSmsSentAt(logKey)
+            } else {
+                null
+            }
+            val inCooldown = lastAutoReplyAt != null && cooldownMs > 0L && (nowMs - lastAutoReplyAt) < cooldownMs
+            val shouldAutoReply = settings.whatsappCallAutoReplyEnabled &&
+                (decision == CallDecision.SILENCED || decision == CallDecision.REJECTED) &&
+                !isBlocked &&
+                replyTemplate.isNotEmpty() &&
+                !inCooldown
+
+            val logId = persistence.insertLog(
                 CallLogEntity(
                     normalizedNumber = logKey,
                     rawNumber = resolvedCall.sourceBadge,
@@ -372,7 +402,20 @@ class CallRepository internal constructor(
                     autoSmsSent = false
                 )
             )
-            decision
+            WhatsAppCallScreenOutcome(
+                decision = decision,
+                logId = logId,
+                shouldAutoReply = shouldAutoReply,
+                replyTemplate = replyTemplate,
+                resolvedCall = resolvedCall
+            )
+        }
+    }
+
+    suspend fun markWhatsAppAutoReplySent(logId: Long) {
+        if (logId <= 0L) return
+        callStateMutex.withLock {
+            persistence.updateLogAutoSmsSent(logId, true)
         }
     }
 

@@ -114,6 +114,7 @@ class EncryptedBackupCodecTest {
             edgePanelVerticalFraction = 0.72f,
             whatsappCallScreeningEnabled = true,
             whatsappCallDeclineByDefault = true,
+            whatsappCallAutoReplyEnabled = true,
             backgroundKeepAliveEnabled = false,
             defaultCountryCode = "+44",
             lastBackupExportAtMs = 1_700_000_123_456L,
@@ -140,6 +141,7 @@ class EncryptedBackupCodecTest {
         assertEquals(FocusMode.WORK_ONLY, settings.focusMode)
         assertTrue(settings.whatsappCallScreeningEnabled)
         assertFalse(settings.whatsappCallDeclineByDefault)
+        assertFalse(settings.whatsappCallAutoReplyEnabled)
         assertTrue(settings.backgroundKeepAliveEnabled)
         assertEquals("", settings.defaultCountryCode)
         assertEquals(0L, settings.lastBackupExportAtMs)

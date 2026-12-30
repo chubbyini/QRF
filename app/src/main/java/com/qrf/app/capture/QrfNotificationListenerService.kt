@@ -13,6 +13,7 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
 import com.qrf.app.QrfApplication
+import com.qrf.app.domain.calls.PhoneNormalizer
 import com.qrf.app.domain.calls.WhatsAppCallDetector
 import com.qrf.app.domain.calls.WhatsAppCallInput
 import com.qrf.app.domain.model.CallDecision
@@ -138,18 +139,31 @@ class QrfNotificationListenerService : NotificationListenerService() {
             }
             serviceScope.launch {
                 try {
-                    val decision = container.callRepository.screenAndLogWhatsAppCall(
+                    val outcome = container.callRepository.screenAndLogWhatsAppCallWithOutcome(
                         call = detectedCall,
                         nowMs = sbn.postTime.takeIf { it > 0L } ?: System.currentTimeMillis()
                     )
                     applyScreenedCallDecision(
                         sbnKey = sbnKey,
-                        decision = decision,
+                        decision = outcome.decision,
                         activeCallKeys = activeWhatsAppCallKeys,
                         declineCall = { key -> container.whatsAppCallSilencer.declineCall(key, declineAction) },
                         silenceCall = { key -> container.whatsAppCallSilencer.silenceCall(key) },
                         onCallEnded = { key -> container.whatsAppCallSilencer.onCallEnded(key) }
                     )
+                    if (outcome.shouldAutoReply) {
+                        val replied = container.replyCache.sendReplyForCaller(
+                            context = applicationContext,
+                            packageName = outcome.resolvedCall.packageName,
+                            profileId = outcome.resolvedCall.profileId,
+                            callerTitle = outcome.resolvedCall.callerTitle,
+                            normalizedPhone = outcome.resolvedCall.normalizedPhone,
+                            replyText = outcome.replyTemplate
+                        )
+                        if (replied) {
+                            container.callRepository.markWhatsAppAutoReplySent(outcome.logId)
+                        }
+                    }
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (e: Exception) {
@@ -194,10 +208,73 @@ class QrfNotificationListenerService : NotificationListenerService() {
                         for (threadKey in outcome.threadKeys) {
                             container.replyCache.put(outcome.sourceAccountId, threadKey, replyAction)
                         }
+                        val defaultCountryCode = container.callRepository.resolveEffectiveCountryCode()
+                        val allTitles = outcome.threadTitles + listOfNotNull(input.title, input.conversationTitle)
+                        val allSenders = outcome.senders + input.messages.map { it.sender }
+                        for (title in allTitles) {
+                            container.replyCache.putForCaller(
+                                packageName = input.packageName,
+                                profileId = input.profileId,
+                                threadTitle = title,
+                                sender = null,
+                                normalizedPhone = PhoneNormalizer.normalize(title, defaultCountryCode),
+                                action = replyAction
+                            )
+                        }
+                        for (sender in allSenders) {
+                            container.replyCache.putForCaller(
+                                packageName = input.packageName,
+                                profileId = input.profileId,
+                                threadTitle = null,
+                                sender = sender,
+                                normalizedPhone = PhoneNormalizer.normalize(sender, defaultCountryCode),
+                                action = replyAction
+                            )
+                        }
                     }
+                    val currentSettings = container.preferences.settings.value
+                    val isOngoing = (notification.flags and Notification.FLAG_ONGOING_EVENT) != 0
+                    val isCall = notification.category == Notification.CATEGORY_CALL
                     // Hard invariant: only dismiss the original OS notification after DB commit succeeds.
-                    if (outcome.cancelOriginalOsNotification) {
+                    val shouldCancelOriginal = outcome.cancelOriginalOsNotification ||
+                        ((outcome.skipped || input.isGroupSummary) && shouldCancelSummaryOrUnparsed(
+                            focusMode = currentSettings.focusMode,
+                            dismissOriginalsGlobal = currentSettings.dismissOriginalsGlobal,
+                            isGroupSummary = input.isGroupSummary,
+                            isOngoing = isOngoing,
+                            isCall = isCall
+                        ))
+                    if (shouldCancelOriginal) {
                         cancelNotification(sbnKey)
+                        if (outcome.cancelOriginalOsNotification && !input.isGroupSummary) {
+                            val groupKey = sbn.groupKey
+                            if (!groupKey.isNullOrBlank()) {
+                                val activeEntries = runCatching { activeNotifications }
+                                    .getOrNull()
+                                    ?.mapNotNull { activeSbn ->
+                                        val key = activeSbn.key ?: return@mapNotNull null
+                                        val activeFlags = activeSbn.notification?.flags ?: 0
+                                        ActiveGroupEntry(
+                                            key = key,
+                                            packageName = activeSbn.packageName.orEmpty(),
+                                            profileId = resolveProfileId(activeSbn.user),
+                                            groupKey = activeSbn.groupKey,
+                                            isGroupSummary = (activeFlags and Notification.FLAG_GROUP_SUMMARY) != 0
+                                        )
+                                    }
+                                    .orEmpty()
+                                val orphanedSummaries = findOrphanedGroupSummaryKeys(
+                                    cancelledKey = sbnKey,
+                                    cancelledPackageName = sbn.packageName.orEmpty(),
+                                    cancelledProfileId = profileId,
+                                    cancelledGroupKey = groupKey,
+                                    activeEntries = activeEntries
+                                )
+                                for (summaryKey in orphanedSummaries) {
+                                    cancelNotification(summaryKey)
+                                }
+                            }
+                        }
                     }
                     if (outcome.postQrfVipAlert) {
                         container.alertNotifier.postVipAlert(
@@ -382,6 +459,14 @@ class QrfNotificationListenerService : NotificationListenerService() {
         } ?: candidates.firstOrNull()
     }
 
+    internal data class ActiveGroupEntry(
+        val key: String,
+        val packageName: String,
+        val profileId: Int,
+        val groupKey: String?,
+        val isGroupSummary: Boolean
+    )
+
     companion object {
         const val TAG = "QrfListener"
 
@@ -444,6 +529,38 @@ class QrfNotificationListenerService : NotificationListenerService() {
 
         internal fun handleNotificationRemoved(reason: Int): Boolean =
             DeletionDetector.shouldIgnoreRemovalReason(reason)
+
+        internal fun shouldCancelSummaryOrUnparsed(
+            focusMode: FocusMode,
+            dismissOriginalsGlobal: Boolean,
+            isGroupSummary: Boolean,
+            isOngoing: Boolean,
+            isCall: Boolean
+        ): Boolean {
+            if (isOngoing || isCall) return false
+            if (focusMode == FocusMode.SILENT) return true
+            return isGroupSummary && dismissOriginalsGlobal
+        }
+
+        internal fun findOrphanedGroupSummaryKeys(
+            cancelledKey: String,
+            cancelledPackageName: String,
+            cancelledProfileId: Int,
+            cancelledGroupKey: String?,
+            activeEntries: List<ActiveGroupEntry>
+        ): List<String> {
+            if (cancelledGroupKey.isNullOrBlank()) return emptyList()
+            val sameGroup = activeEntries.filter {
+                it.packageName == cancelledPackageName &&
+                    it.profileId == cancelledProfileId &&
+                    it.groupKey == cancelledGroupKey
+            }
+            val hasRemainingNonSummaryChild = sameGroup.any {
+                !it.isGroupSummary && it.key != cancelledKey
+            }
+            if (hasRemainingNonSummaryChild) return emptyList()
+            return sameGroup.filter { it.isGroupSummary && it.key != cancelledKey }.map { it.key }
+        }
 
         internal fun handleNonIncomingWhatsAppNotification(
             sbnKey: String,
