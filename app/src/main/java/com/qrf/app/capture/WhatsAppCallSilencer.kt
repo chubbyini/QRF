@@ -160,24 +160,30 @@ class WhatsAppCallSilencer internal constructor(
     private fun captureAndMute(): SavedAudioState {
         if (controller.isDndAccessGranted()) {
             val previousFilter = controller.currentInterruptionFilter()
-            val previousRingerMode = controller.currentRingerMode()
-            val previousRingVolume = controller.currentRingVolume()
             val alreadyMuted = previousFilter == INTERRUPTION_FILTER_NONE ||
                 previousFilter == INTERRUPTION_FILTER_ALARMS
-            val dndEngaged = alreadyMuted || controller.setInterruptionFilter(INTERRUPTION_FILTER_ALARMS)
-            if (dndEngaged) {
-                val changedRingVolume = if (previousRingVolume > 0 && controller.setRingVolume(0)) {
+            if (alreadyMuted) {
+                return SavedAudioState()
+            }
+            val previousRingerMode = controller.currentRingerMode()
+            val previousRingVolume = controller.currentRingVolume()
+            if (controller.setInterruptionFilter(INTERRUPTION_FILTER_ALARMS)) {
+                val changedRingVolume = if (
+                    previousRingVolume > 0 &&
+                    previousRingerMode == RINGER_MODE_NORMAL &&
+                    controller.setRingVolume(0)
+                ) {
                     previousRingVolume
                 } else {
                     null
                 }
-                val changedRingerMode = if (changedRingVolume != null && previousRingerMode != RINGER_MODE_SILENT) {
+                val changedRingerMode = if (changedRingVolume != null) {
                     previousRingerMode
                 } else {
                     null
                 }
                 return SavedAudioState(
-                    previousInterruptionFilter = if (alreadyMuted) null else previousFilter,
+                    previousInterruptionFilter = previousFilter,
                     previousRingerMode = changedRingerMode,
                     previousRingVolume = changedRingVolume
                 )
@@ -186,7 +192,11 @@ class WhatsAppCallSilencer internal constructor(
 
         val previousRingerMode = controller.currentRingerMode()
         val previousRingVolume = controller.currentRingVolume()
-        val changedRingVolume = if (previousRingVolume > 0 && controller.setRingVolume(0)) {
+        val changedRingVolume = if (
+            previousRingerMode == RINGER_MODE_NORMAL &&
+            previousRingVolume > 0 &&
+            controller.setRingVolume(0)
+        ) {
             previousRingVolume
         } else {
             null
@@ -230,8 +240,8 @@ class WhatsAppCallSilencer internal constructor(
         val state = savedState ?: return
         savedState = null
         state.previousInterruptionFilter?.let { controller.setInterruptionFilter(it) }
-        state.previousRingerMode?.let { controller.setRingerMode(it) }
         state.previousRingVolume?.let { controller.setRingVolume(it) }
+        state.previousRingerMode?.let { controller.setRingerMode(it) }
     }
 
     companion object {
@@ -241,5 +251,6 @@ class WhatsAppCallSilencer internal constructor(
         private const val INTERRUPTION_FILTER_NONE = 3
         private const val INTERRUPTION_FILTER_ALARMS = 4
         private const val RINGER_MODE_SILENT = 0
+        private const val RINGER_MODE_NORMAL = 2
     }
 }
