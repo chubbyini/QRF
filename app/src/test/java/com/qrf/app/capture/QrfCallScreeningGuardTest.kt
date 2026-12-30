@@ -184,6 +184,11 @@ class QrfCallScreeningGuardTest {
     }
 
     @Test
+    fun `SCREEN_TIMEOUT_MS is 2500ms within Telecom 5000ms limit`() {
+        assertEquals(2_500L, QrfCallScreeningService.SCREEN_TIMEOUT_MS)
+    }
+
+    @Test
     fun `onScreenCall does not touch callRepository or smsReplyGateway before entering guard`() {
         val source = File("src/main/java/com/qrf/app/capture/QrfCallScreeningService.kt").readText()
         val guardStart = source.indexOf("screenWithFailOpenGuard(")

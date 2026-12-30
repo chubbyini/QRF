@@ -107,7 +107,7 @@ class CallsViewModelTest {
             assertEquals(CallMode.ALLOW_LIST_ONLY, state.callMode)
             assertFalse(state.allowAllSavedContacts)
             assertFalse(state.defaultRejectInsteadOfSilence)
-            assertFalse(state.whatsappCallScreeningEnabled)
+            assertTrue(state.whatsappCallScreeningEnabled)
             assertFalse(state.whatsappCallDeclineByDefault)
             assertEquals(RepeatCallerConfig(enabled = true, thresholdCalls = 5, windowMinutes = 15), state.repeatConfig)
             assertEquals(
@@ -163,21 +163,24 @@ class CallsViewModelTest {
             )
             runCurrent()
 
-            assertFalse(viewModel.uiState.value.whatsappCallScreeningEnabled)
+            assertTrue(viewModel.uiState.value.whatsappCallScreeningEnabled)
             assertFalse(viewModel.uiState.value.whatsappCallDeclineByDefault)
 
-            viewModel.setWhatsappCallScreeningEnabled(true)
+            viewModel.setWhatsappCallScreeningEnabled(false)
             viewModel.setWhatsappCallDeclineByDefault(true)
             runCurrent()
 
-            assertTrue(preferences.whatsappCallScreeningEnabled)
+            assertFalse(preferences.whatsappCallScreeningEnabled)
             assertTrue(preferences.whatsappCallDeclineByDefault)
-            assertTrue(viewModel.uiState.value.whatsappCallScreeningEnabled)
+            assertFalse(viewModel.uiState.value.whatsappCallScreeningEnabled)
             assertTrue(viewModel.uiState.value.whatsappCallDeclineByDefault)
 
+            viewModel.setWhatsappCallScreeningEnabled(true)
             viewModel.setWhatsappCallDeclineByDefault(false)
             runCurrent()
+            assertTrue(preferences.whatsappCallScreeningEnabled)
             assertFalse(preferences.whatsappCallDeclineByDefault)
+            assertTrue(viewModel.uiState.value.whatsappCallScreeningEnabled)
             assertFalse(viewModel.uiState.value.whatsappCallDeclineByDefault)
         }
 

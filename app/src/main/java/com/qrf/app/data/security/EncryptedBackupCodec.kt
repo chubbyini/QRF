@@ -274,6 +274,7 @@ object BackupPreferencesCodec {
         appendField("edgePanelVerticalFraction", settings.edgePanelVerticalFraction); append(',')
         appendField("whatsappCallScreeningEnabled", settings.whatsappCallScreeningEnabled); append(',')
         appendField("whatsappCallDeclineByDefault", settings.whatsappCallDeclineByDefault); append(',')
+        appendField("backgroundKeepAliveEnabled", settings.backgroundKeepAliveEnabled); append(',')
         appendStringField("defaultCountryCode", settings.defaultCountryCode); append(',')
         appendField("lastBackupExportAtMs", settings.lastBackupExportAtMs); append(',')
         appendField("lastBackupReminderAtMs", settings.lastBackupReminderAtMs)
@@ -351,6 +352,8 @@ object BackupPreferencesCodec {
                 ?: defaults.whatsappCallScreeningEnabled,
             whatsappCallDeclineByDefault = map.optionalBoolean("whatsappCallDeclineByDefault")
                 ?: defaults.whatsappCallDeclineByDefault,
+            backgroundKeepAliveEnabled = map.optionalBoolean("backgroundKeepAliveEnabled")
+                ?: defaults.backgroundKeepAliveEnabled,
             defaultCountryCode = defaultCountryCode,
             lastBackupExportAtMs = lastBackupExportAtMs,
             lastBackupReminderAtMs = lastBackupReminderAtMs
