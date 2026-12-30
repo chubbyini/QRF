@@ -62,6 +62,7 @@ class QrfAlertNotifierTest {
         assertEquals(NotificationManager.IMPORTANCE_MIN, keepAliveSpec.importance)
         assertEquals(NotificationCompat.VISIBILITY_SECRET, keepAliveSpec.lockscreenVisibility)
         assertFalse(keepAliveSpec.enableVibration)
+        assertFalse(keepAliveSpec.enableSound)
         assertFalse(keepAliveSpec.showBadge)
     }
 }

@@ -61,7 +61,7 @@ class QrfNotificationListenerService : NotificationListenerService() {
 
     override fun onListenerConnected() {
         super.onListenerConnected()
-        recordListenerConnected()
+        recordListenerConnected(this)
         val container = (application as? QrfApplication)?.container
         container?.whatsAppCallSilencer?.setOnKeysExpiredListener(onWhatsAppKeysExpired)
         if (container != null) {
@@ -82,11 +82,9 @@ class QrfNotificationListenerService : NotificationListenerService() {
     }
 
     override fun onListenerDisconnected() {
-        recordListenerDisconnected()
+        recordListenerDisconnected(this)
         clearAllActiveWhatsAppCalls()
-        runCatching {
-            requestRebind(ComponentName(this, QrfNotificationListenerService::class.java))
-        }
+        requestRebindIfEnabled(this)
         super.onListenerDisconnected()
     }
 
@@ -232,6 +230,7 @@ class QrfNotificationListenerService : NotificationListenerService() {
     }
 
     override fun onDestroy() {
+        recordListenerDisconnected(this)
         clearAllActiveWhatsAppCalls()
         (application as? QrfApplication)?.container?.whatsAppCallSilencer
             ?.clearOnKeysExpiredListener(onWhatsAppKeysExpired)
@@ -354,6 +353,9 @@ class QrfNotificationListenerService : NotificationListenerService() {
     companion object {
         const val TAG = "QrfListener"
 
+        @Volatile
+        private var boundInstance: QrfNotificationListenerService? = null
+
         private val _isListenerBound = MutableStateFlow(false)
         val isListenerBound: StateFlow<Boolean> = _isListenerBound.asStateFlow()
 
@@ -363,12 +365,16 @@ class QrfNotificationListenerService : NotificationListenerService() {
         private val _lastIngestError = MutableStateFlow<String?>(null)
         val lastIngestError: StateFlow<String?> = _lastIngestError.asStateFlow()
 
-        internal fun recordListenerConnected() {
+        internal fun recordListenerConnected(instance: QrfNotificationListenerService? = null) {
+            boundInstance = instance
             _isListenerBound.value = true
         }
 
-        internal fun recordListenerDisconnected() {
-            _isListenerBound.value = false
+        internal fun recordListenerDisconnected(instance: QrfNotificationListenerService? = null) {
+            if (instance == null || boundInstance === instance) {
+                boundInstance = null
+                _isListenerBound.value = false
+            }
         }
 
         internal fun recordIngestSuccess(timestampMs: Long) {
@@ -377,10 +383,11 @@ class QrfNotificationListenerService : NotificationListenerService() {
         }
 
         internal fun recordIngestFailure(error: Throwable) {
-            _lastIngestError.value = error.javaClass.simpleName
+            _lastIngestError.value = error.javaClass.simpleName.ifBlank { "Exception" }
         }
 
         internal fun resetTelemetryForTest() {
+            boundInstance = null
             _isListenerBound.value = false
             _lastCapturedAtMs.value = null
             _lastIngestError.value = null

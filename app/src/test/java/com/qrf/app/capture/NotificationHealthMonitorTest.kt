@@ -1,12 +1,22 @@
 package com.qrf.app.capture
 
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class NotificationHealthMonitorTest {
+
+    @After
+    fun tearDown() {
+        QrfNotificationListenerService.resetTelemetryForTest()
+    }
 
     @Test
     fun `allHealthy depends on core permissions while preserving live telemetry fields`() {
@@ -68,5 +78,38 @@ class NotificationHealthMonitorTest {
         assertEquals(123_456L, refreshed.lastCapturedAtMs)
         assertEquals("IllegalStateException", refreshed.lastIngestError)
         assertEquals(refreshed, monitor.status.value)
+    }
+
+    @Test
+    fun `live telemetry flows update status reactively without manual refresh`() = runTest {
+        QrfNotificationListenerService.resetTelemetryForTest()
+        val monitor = NotificationHealthMonitor(
+            checkListenerConnected = { true },
+            checkCallScreeningHeld = { true },
+            checkBatteryExempt = { true },
+            checkDndAccessGranted = { true },
+            liveTelemetryScope = backgroundScope
+        )
+        runCurrent()
+        assertFalse(monitor.status.value.listenerBound)
+        assertNull(monitor.status.value.lastCapturedAtMs)
+        assertNull(monitor.status.value.lastIngestError)
+
+        QrfNotificationListenerService.recordListenerConnected()
+        runCurrent()
+        assertTrue(monitor.status.value.listenerBound)
+
+        QrfNotificationListenerService.recordIngestFailure(IllegalArgumentException("bad"))
+        runCurrent()
+        assertEquals("IllegalArgumentException", monitor.status.value.lastIngestError)
+
+        QrfNotificationListenerService.recordIngestSuccess(555_000L)
+        runCurrent()
+        assertEquals(555_000L, monitor.status.value.lastCapturedAtMs)
+        assertNull(monitor.status.value.lastIngestError)
+
+        QrfNotificationListenerService.recordListenerDisconnected()
+        runCurrent()
+        assertFalse(monitor.status.value.listenerBound)
     }
 }

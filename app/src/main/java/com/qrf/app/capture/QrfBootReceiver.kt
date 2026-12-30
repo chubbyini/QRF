@@ -28,10 +28,15 @@ class QrfBootReceiver : BroadcastReceiver() {
         LazyEdgePanelService.syncServiceState(appContext, settings.edgePanelEnabled)
 
         if (appContext.getSystemService(UserManager::class.java)?.isUserUnlocked != false) {
+            val pendingResult = goAsync()
             container.backgroundScope.launch {
-                runCatching {
-                    container.database
-                    container.callRepository.refreshSnapshot()
+                try {
+                    runCatching {
+                        container.database
+                        container.callRepository.refreshSnapshot()
+                    }
+                } finally {
+                    pendingResult.finish()
                 }
             }
         }

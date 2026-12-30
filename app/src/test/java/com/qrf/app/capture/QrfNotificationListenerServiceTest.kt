@@ -9,6 +9,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -17,6 +18,11 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class QrfNotificationListenerServiceTest {
+
+    @After
+    fun tearDown() {
+        QrfNotificationListenerService.resetTelemetryForTest()
+    }
 
     @Test
     fun `handleNotificationRemoved ignores user swipe-away, app cancel, and listener cancel reasons`() {
@@ -187,6 +193,27 @@ class QrfNotificationListenerServiceTest {
         assertNull(QrfNotificationListenerService.lastIngestError.value)
 
         QrfNotificationListenerService.recordListenerDisconnected()
+        assertFalse(QrfNotificationListenerService.isListenerBound.value)
+    }
+
+    @Test
+    fun `stale instance disconnect or destroy does not clear newer boundInstance`() {
+        QrfNotificationListenerService.resetTelemetryForTest()
+        val firstInstance = QrfNotificationListenerService()
+        val secondInstance = QrfNotificationListenerService()
+
+        QrfNotificationListenerService.recordListenerConnected(firstInstance)
+        assertTrue(QrfNotificationListenerService.isListenerBound.value)
+
+        QrfNotificationListenerService.recordListenerConnected(secondInstance)
+        assertTrue(QrfNotificationListenerService.isListenerBound.value)
+
+        // Stale disconnect/onDestroy from firstInstance must not clear secondInstance's binding.
+        QrfNotificationListenerService.recordListenerDisconnected(firstInstance)
+        assertTrue(QrfNotificationListenerService.isListenerBound.value)
+
+        // Current instance disconnect/onDestroy clears the binding.
+        QrfNotificationListenerService.recordListenerDisconnected(secondInstance)
         assertFalse(QrfNotificationListenerService.isListenerBound.value)
     }
 }

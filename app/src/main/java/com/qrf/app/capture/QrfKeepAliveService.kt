@@ -39,8 +39,8 @@ class QrfKeepAliveService : Service() {
         )
         val notification = NotificationCompat.Builder(this, spec.channelId)
             .setSmallIcon(spec.smallIconRes)
-            .setContentTitle(spec.title)
-            .setContentText(spec.text)
+            .setContentTitle(getString(R.string.keep_alive_notification_title))
+            .setContentText(getString(R.string.keep_alive_notification_text))
             .setOngoing(spec.ongoing)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_MIN)
@@ -48,12 +48,24 @@ class QrfKeepAliveService : Service() {
             .setContentIntent(contentIntent)
             .build()
 
-        ServiceCompat.startForeground(
-            this,
-            spec.notificationId,
-            notification,
-            foregroundServiceTypeForSdk(Build.VERSION.SDK_INT)
-        )
+        val startedForeground = runCatching {
+            ServiceCompat.startForeground(
+                this,
+                spec.notificationId,
+                notification,
+                foregroundServiceTypeForSdk(Build.VERSION.SDK_INT)
+            )
+        }.isSuccess
+        if (!startedForeground) {
+            setRunningState(false)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (intent == null && !shouldRunKeepAlive(this)) {
+            setRunningState(false)
+            stopSelf()
+            return START_NOT_STICKY
+        }
         setRunningState(true)
         return START_STICKY
     }
@@ -112,6 +124,22 @@ class QrfKeepAliveService : Service() {
             listenerEnabled: Boolean,
             callScreeningHeld: Boolean
         ): Boolean = enabled && (listenerEnabled || callScreeningHeld)
+
+        fun shouldRunKeepAlive(context: Context): Boolean {
+            val appContext = context.applicationContext
+            val enabled = (appContext as? QrfApplication)
+                ?.container
+                ?.preferences
+                ?.settings
+                ?.value
+                ?.backgroundKeepAliveEnabled
+                ?: false
+            return shouldRunKeepAlive(
+                enabled = enabled,
+                listenerEnabled = NotificationHealthMonitor.isNotificationListenerEnabled(appContext),
+                callScreeningHeld = NotificationHealthMonitor.isCallScreeningRoleHeld(appContext)
+            )
+        }
 
         fun syncServiceState(context: Context, enabled: Boolean) {
             val appContext = context.applicationContext

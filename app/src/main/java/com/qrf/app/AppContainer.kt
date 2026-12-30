@@ -4,6 +4,7 @@ import android.content.Context
 import com.qrf.app.capture.InMemoryReplyCache
 import com.qrf.app.capture.NotificationHealthMonitor
 import com.qrf.app.capture.QrfAlertNotifier
+import com.qrf.app.capture.QrfKeepAliveService
 import com.qrf.app.capture.SmsReplyGateway
 import com.qrf.app.capture.WhatsAppCallSilencer
 import com.qrf.app.data.db.CallDao
@@ -138,6 +139,10 @@ class AppContainer(context: Context) {
                 LazyEdgePanelService.syncServiceState(
                     appContext,
                     enabled = preferences.settings.value.edgePanelEnabled
+                )
+                QrfKeepAliveService.syncServiceState(
+                    appContext,
+                    enabled = preferences.settings.value.backgroundKeepAliveEnabled
                 )
                 SojournerWidgetProvider.refreshAll(appContext)
             }

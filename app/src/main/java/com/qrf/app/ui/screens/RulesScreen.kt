@@ -566,13 +566,19 @@ fun RulesScreen(
                     }
                 },
                 onOpenBatterySettings = {
+                    val intent = if (state.healthStatus.batteryExempt) {
+                        NotificationHealthMonitor.batteryOptimizationSettingsIntent()
+                    } else {
+                        NotificationHealthMonitor.requestBatteryExemptionIntent(context)
+                    }
                     runCatching {
-                        val intent = if (state.healthStatus.batteryExempt) {
-                            NotificationHealthMonitor.batteryOptimizationSettingsIntent()
-                        } else {
-                            NotificationHealthMonitor.requestBatteryExemptionIntent(context)
-                        }
                         context.startActivity(intent)
+                    }.onFailure {
+                        runCatching {
+                            context.startActivity(
+                                NotificationHealthMonitor.batteryOptimizationSettingsIntent()
+                            )
+                        }
                     }
                 },
                 onOpenDndSettings = {

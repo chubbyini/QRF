@@ -8,9 +8,14 @@ import android.content.Intent
 import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
 
 data class HealthStatus(
     val listenerConnected: Boolean,
@@ -38,17 +43,34 @@ class NotificationHealthMonitor internal constructor(
     private val checkListenerBound: () -> Boolean = { QrfNotificationListenerService.isListenerBound.value },
     private val checkKeepAliveRunning: () -> Boolean = { QrfKeepAliveService.isRunning },
     private val readLastCapturedAtMs: () -> Long? = { QrfNotificationListenerService.lastCapturedAtMs.value },
-    private val readLastIngestError: () -> String? = { QrfNotificationListenerService.lastIngestError.value }
+    private val readLastIngestError: () -> String? = { QrfNotificationListenerService.lastIngestError.value },
+    liveTelemetryScope: CoroutineScope? = null
 ) {
     constructor(context: Context) : this(
         checkListenerConnected = { isNotificationListenerEnabled(context.applicationContext) },
         checkCallScreeningHeld = { isCallScreeningRoleHeld(context.applicationContext) },
         checkBatteryExempt = { isIgnoringBatteryOptimizations(context.applicationContext) },
-        checkDndAccessGranted = { isDndAccessGranted(context.applicationContext) }
+        checkDndAccessGranted = { isDndAccessGranted(context.applicationContext) },
+        liveTelemetryScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     )
 
     private val _status = MutableStateFlow(snapshot())
     val status: StateFlow<HealthStatus> = _status.asStateFlow()
+
+    init {
+        liveTelemetryScope?.launch {
+            combine(
+                QrfKeepAliveService.runningState,
+                QrfNotificationListenerService.isListenerBound,
+                QrfNotificationListenerService.lastCapturedAtMs,
+                QrfNotificationListenerService.lastIngestError
+            ) { _, _, _, _ ->
+                snapshot()
+            }.collect { updated ->
+                _status.value = updated
+            }
+        }
+    }
 
     fun refresh(): HealthStatus {
         val current = snapshot()
