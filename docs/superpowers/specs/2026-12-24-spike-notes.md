@@ -85,10 +85,10 @@ _Pending physical device connection._
 
 ## QRF v1.1.1 Release Build & Verification (30 December 2026)
 - **Version:** `versionCode = 3`, `versionName = "1.1.1"` (`minSdk = 29`, `targetSdk = 35`)
-- **Gradle Verification:** `.\gradlew.bat --no-daemon testDebugUnitTest compileDebugAndroidTestKotlin assembleRelease` exited `0` (`178` unit tests across `25` suites, `0` failures, `0` errors, `0` skipped).
+- **Gradle Verification:** `.\gradlew.bat --no-daemon testDebugUnitTest compileDebugAndroidTestKotlin assembleRelease` exited `0` (`182` unit tests across `25` suites, `0` failures, `0` errors, `0` skipped).
 - **Signed Release APK (`app\build\outputs\apk\release\app-release.apk`):**
   - **Size:** `13930563` bytes
-  - **SHA-256:** `8ECA35DFAC0F93EA21733B8A89D4F041BA0C6F1F11FD9531A53D542B53A456D5`
+  - **SHA-256:** `B5816FCFD116BB02D9F8AA12E72D54825DD76EFDBDBE8D464651ADA402A67B01`
   - **`apksigner verify --verbose`:** `Verifies` (APK Signature Scheme v2: `true`, Number of signers: `1`)
 - **ABI & Manifest Verification:**
   - Native libs (`lib/`): `lib/arm64-v8a/libandroidx.graphics.path.so`, `lib/arm64-v8a/libsqlcipher.so`, `lib/armeabi-v7a/libandroidx.graphics.path.so`, `lib/armeabi-v7a/libsqlcipher.so` (zero `x86` / `x86_64`).

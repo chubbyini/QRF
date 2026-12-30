@@ -17,35 +17,44 @@ class WhatsAppCallSilencerTest {
         var dndGranted: Boolean = true,
         var interruptionFilter: Int = FILTER_ALL,
         var ringerMode: Int = RINGER_NORMAL,
-        var ringVolume: Int = 5
+        var ringVolume: Int = 5,
+        var allowSetInterruptionFilter: Boolean = true
     ) : CallAudioMuteController {
         val appliedFilters = mutableListOf<Int>()
         val appliedRingerModes = mutableListOf<Int>()
         val appliedRingVolumes = mutableListOf<Int>()
+        val operations = mutableListOf<String>()
 
         override fun isDndAccessGranted(): Boolean = dndGranted
         override fun currentInterruptionFilter(): Int = interruptionFilter
         override fun setInterruptionFilter(filter: Int): Boolean {
             appliedFilters += filter
+            operations += "filter:$filter"
+            if (!allowSetInterruptionFilter) return false
             interruptionFilter = filter
             return true
         }
         override fun currentRingerMode(): Int = ringerMode
         override fun setRingerMode(mode: Int): Boolean {
             appliedRingerModes += mode
+            operations += "ringer:$mode"
             ringerMode = mode
             return true
         }
         override fun currentRingVolume(): Int = ringVolume
         override fun setRingVolume(volume: Int): Boolean {
             appliedRingVolumes += volume
+            operations += "volume:$volume"
             ringVolume = volume
             return true
         }
 
         companion object {
             const val FILTER_ALL = 1
+            const val FILTER_NONE = 3
             const val FILTER_ALARMS = 4
+            const val RINGER_SILENT = 0
+            const val RINGER_VIBRATE = 1
             const val RINGER_NORMAL = 2
         }
     }
@@ -214,4 +223,133 @@ class WhatsAppCallSilencerTest {
         assertFalse(declined)
         assertFalse(silencer.isMuted)
     }
+
+    @Test
+    fun `alreadyMuted DND filters leave ringVolume and ringerMode untouched and restore nothing`() =
+        runTest(StandardTestDispatcher()) {
+            listOf(
+                FakeAudioMuteController.FILTER_ALARMS,
+                FakeAudioMuteController.FILTER_NONE
+            ).forEach { existingFilter ->
+                val controller = FakeAudioMuteController(
+                    dndGranted = true,
+                    interruptionFilter = existingFilter,
+                    ringerMode = FakeAudioMuteController.RINGER_NORMAL,
+                    ringVolume = 6
+                )
+                val silencer = WhatsAppCallSilencer(
+                    controller = controller,
+                    scope = backgroundScope
+                )
+
+                silencer.silenceCall("wa-call")
+                assertTrue(silencer.isMuted)
+                assertEquals(existingFilter, controller.interruptionFilter)
+                assertEquals(FakeAudioMuteController.RINGER_NORMAL, controller.ringerMode)
+                assertEquals(6, controller.ringVolume)
+                assertTrue(controller.operations.isEmpty())
+
+                silencer.onCallEnded("wa-call")
+                assertFalse(silencer.isMuted)
+                assertEquals(existingFilter, controller.interruptionFilter)
+                assertEquals(FakeAudioMuteController.RINGER_NORMAL, controller.ringerMode)
+                assertEquals(6, controller.ringVolume)
+                assertTrue(controller.operations.isEmpty())
+            }
+        }
+
+    @Test
+    fun `DND with RINGER_MODE_NORMAL and non-zero ringVolume mutes both and restores filter then volume then ringerMode`() =
+        runTest(StandardTestDispatcher()) {
+            val controller = FakeAudioMuteController(
+                dndGranted = true,
+                interruptionFilter = FakeAudioMuteController.FILTER_ALL,
+                ringerMode = FakeAudioMuteController.RINGER_NORMAL,
+                ringVolume = 7
+            )
+            val silencer = WhatsAppCallSilencer(
+                controller = controller,
+                scope = backgroundScope
+            )
+
+            silencer.silenceCall("wa-call-1")
+            assertEquals(FakeAudioMuteController.FILTER_ALARMS, controller.interruptionFilter)
+            assertEquals(0, controller.ringVolume)
+
+            controller.operations.clear()
+            silencer.onCallEnded("wa-call-1")
+            assertFalse(silencer.isMuted)
+            assertEquals(FakeAudioMuteController.FILTER_ALL, controller.interruptionFilter)
+            assertEquals(7, controller.ringVolume)
+            assertEquals(FakeAudioMuteController.RINGER_NORMAL, controller.ringerMode)
+            assertEquals(
+                listOf(
+                    "filter:${FakeAudioMuteController.FILTER_ALL}",
+                    "volume:7",
+                    "ringer:${FakeAudioMuteController.RINGER_NORMAL}"
+                ),
+                controller.operations
+            )
+        }
+
+    @Test
+    fun `RINGER_MODE_VIBRATE with non-zero ringVolume restores vibrate without calling setRingVolume`() =
+        runTest(StandardTestDispatcher()) {
+            val controller = FakeAudioMuteController(
+                dndGranted = false,
+                ringerMode = FakeAudioMuteController.RINGER_VIBRATE,
+                ringVolume = 5
+            )
+            val silencer = WhatsAppCallSilencer(
+                controller = controller,
+                scope = backgroundScope
+            )
+
+            silencer.silenceCall("wa-vibrate")
+            assertTrue(silencer.isMuted)
+            assertEquals(FakeAudioMuteController.RINGER_SILENT, controller.ringerMode)
+            assertEquals(5, controller.ringVolume)
+            assertTrue(controller.appliedRingVolumes.isEmpty())
+
+            silencer.onCallEnded("wa-vibrate")
+            assertFalse(silencer.isMuted)
+            assertEquals(FakeAudioMuteController.RINGER_VIBRATE, controller.ringerMode)
+            assertEquals(5, controller.ringVolume)
+            assertTrue(controller.appliedRingVolumes.isEmpty())
+            assertEquals(
+                listOf(
+                    FakeAudioMuteController.RINGER_SILENT,
+                    FakeAudioMuteController.RINGER_VIBRATE
+                ),
+                controller.appliedRingerModes
+            )
+        }
+
+    @Test
+    fun `setInterruptionFilter returning false falls back to ringer and volume mute`() =
+        runTest(StandardTestDispatcher()) {
+            val controller = FakeAudioMuteController(
+                dndGranted = true,
+                interruptionFilter = FakeAudioMuteController.FILTER_ALL,
+                ringerMode = FakeAudioMuteController.RINGER_NORMAL,
+                ringVolume = 4,
+                allowSetInterruptionFilter = false
+            )
+            val silencer = WhatsAppCallSilencer(
+                controller = controller,
+                scope = backgroundScope
+            )
+
+            silencer.silenceCall("wa-fallback")
+            assertTrue(silencer.isMuted)
+            assertEquals(FakeAudioMuteController.FILTER_ALL, controller.interruptionFilter)
+            assertEquals(FakeAudioMuteController.RINGER_SILENT, controller.ringerMode)
+            assertEquals(0, controller.ringVolume)
+
+            silencer.onCallEnded("wa-fallback")
+            assertFalse(silencer.isMuted)
+            assertEquals(FakeAudioMuteController.FILTER_ALL, controller.interruptionFilter)
+            assertEquals(4, controller.ringVolume)
+            assertEquals(FakeAudioMuteController.RINGER_NORMAL, controller.ringerMode)
+        }
 }
