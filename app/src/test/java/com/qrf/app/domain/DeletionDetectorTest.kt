@@ -171,4 +171,56 @@ class DeletionDetectorTest {
         val retracted = DeletionDetector.detectRetractedFingerprints(plainFollowup, parsed, active)
         assertTrue(retracted.isEmpty())
     }
+
+    @Test
+    fun `deletion placeholder with group title sender falls back to most recent active message in thread`() {
+        val active = listOf(
+            ActiveMessageSnapshot("fp_1", "Ada", "First note", 1000L),
+            ActiveMessageSnapshot("fp_2", "Ben", "Second note", 2000L)
+        )
+        val groupTitlePlaceholder = ParsedMessage(
+            threadKey = "t1",
+            threadTitle = "Project",
+            sender = "Project",
+            text = "This message was deleted",
+            sentAt = 2500L,
+            isDeletionMarker = true
+        )
+        val retracted = DeletionDetector.detectRetractedFingerprints(
+            waInput.copy(title = "Project", conversationTitle = "Project"),
+            listOf(groupTitlePlaceholder),
+            active
+        )
+        assertEquals(listOf("fp_2"), retracted)
+    }
+
+    @Test
+    fun `previousBundleFingerprints detects deletion of oldest message in shrunk MessagingStyle bundle`() {
+        val active = listOf(
+            ActiveMessageSnapshot("fp_1", "Ada", "Oldest in bundle", 1000L),
+            ActiveMessageSnapshot("fp_2", "Ben", "Still in bundle", 2000L)
+        )
+        val shrunkBundle = NotificationInput(
+            packageName = "com.whatsapp",
+            profileId = 0,
+            postTime = 3000L,
+            isGroupSummary = false,
+            title = "Project",
+            text = null,
+            conversationTitle = "Project",
+            messages = listOf(StyleMessage("Ben", "Still in bundle", 2000L)),
+            extras = mapOf("threadKey" to "t1")
+        )
+        val parsed = listOf(
+            ParsedMessage("t1", "Project", "Ben", "Still in bundle", 2000L, isDeletionMarker = false)
+        )
+
+        val retracted = DeletionDetector.detectRetractedFingerprints(
+            input = shrunkBundle,
+            parsed = parsed,
+            activeThreadMessages = active,
+            previousBundleFingerprints = setOf("fp_1", "fp_2")
+        )
+        assertEquals(listOf("fp_1"), retracted)
+    }
 }
