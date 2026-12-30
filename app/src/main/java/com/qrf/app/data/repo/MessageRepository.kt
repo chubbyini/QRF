@@ -40,7 +40,6 @@ data class IngestOutcome(
     val vipBody: String? = null,
     val vipSourceBadge: String? = null,
     val threadTitles: Set<String> = emptySet(),
-    val senders: Set<String> = emptySet(),
     val captureDisabled: Boolean = false
 )
 
@@ -593,8 +592,7 @@ class MessageRepository internal constructor(
                 vipTitle = vipTitle,
                 vipBody = vipBody,
                 vipSourceBadge = vipSourceBadge,
-                threadTitles = parsedMessages.mapNotNullTo(LinkedHashSet()) { it.threadTitle.trim().takeIf(String::isNotEmpty) },
-                senders = parsedMessages.mapNotNullTo(LinkedHashSet()) { it.sender.trim().takeIf(String::isNotEmpty) }
+                threadTitles = parsedMessages.mapNotNullTo(LinkedHashSet()) { it.threadTitle.trim().takeIf(String::isNotEmpty) }
             )
         }
         recordProcessedDeletionMarkers(newlyProcessedDeletionMarkers)
