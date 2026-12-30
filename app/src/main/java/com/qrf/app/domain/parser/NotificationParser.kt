@@ -120,12 +120,18 @@ internal object NotificationParseSupport {
             .dropLastWhile { !it.isLetterOrDigit() }
             .lowercase(Locale.ROOT)
 
+    fun stripTrailingMessageCount(raw: String?): String {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return ""
+        return trimmed.replace(TRAILING_MESSAGE_COUNT_REGEX, "").trim()
+    }
+
     private fun resolveThreadTitle(input: NotificationInput): String {
         val raw = input.conversationTitle?.trim()?.takeIf { it.isNotEmpty() }
             ?: input.title?.trim()?.takeIf { it.isNotEmpty() }
             ?: input.messages.lastOrNull()?.sender?.trim()?.takeIf { it.isNotEmpty() }
             ?: input.packageName
-        return raw.replace(TRAILING_MESSAGE_COUNT_REGEX, "").trim().ifEmpty { raw }
+        return stripTrailingMessageCount(raw).ifEmpty { raw }
     }
 
     private fun resolveThreadKey(
@@ -141,10 +147,8 @@ internal object NotificationParseSupport {
     }
 
     private fun resolveFallbackSender(input: NotificationInput, threadTitle: String): String {
-        val cleanTitle = input.title?.trim().orEmpty()
-            .replace(TRAILING_MESSAGE_COUNT_REGEX, "").trim()
-        val cleanConversationTitle = input.conversationTitle?.trim().orEmpty()
-            .replace(TRAILING_MESSAGE_COUNT_REGEX, "").trim()
+        val cleanTitle = stripTrailingMessageCount(input.title)
+        val cleanConversationTitle = stripTrailingMessageCount(input.conversationTitle)
         if (cleanConversationTitle.isNotEmpty() && cleanTitle.startsWith("$cleanConversationTitle:")) {
             val extracted = cleanTitle.removePrefix("$cleanConversationTitle:").trim()
             if (extracted.isNotEmpty()) return extracted
