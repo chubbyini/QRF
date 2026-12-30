@@ -51,4 +51,17 @@ class QrfAlertNotifierTest {
         assertFalse(spec.publicText.contains("message", ignoreCase = true))
         assertFalse(spec.publicText.any { it.isDigit() })
     }
+
+    @Test
+    fun `keep alive channel spec uses guard id, min importance, secret visibility, and no vibration`() {
+        val specs = QrfAlertNotifier.buildChannelSpecs()
+        val keepAliveSpec = specs.firstOrNull { it.id == QrfAlertNotifier.CHANNEL_KEEP_ALIVE }
+        assertNotNull(keepAliveSpec)
+        requireNotNull(keepAliveSpec)
+        assertEquals("qrf_guard_service", keepAliveSpec.id)
+        assertEquals(NotificationManager.IMPORTANCE_MIN, keepAliveSpec.importance)
+        assertEquals(NotificationCompat.VISIBILITY_SECRET, keepAliveSpec.lockscreenVisibility)
+        assertFalse(keepAliveSpec.enableVibration)
+        assertFalse(keepAliveSpec.showBadge)
+    }
 }

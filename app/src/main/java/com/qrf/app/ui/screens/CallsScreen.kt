@@ -65,6 +65,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.qrf.app.capture.HealthStatus
 import com.qrf.app.capture.NotificationHealthMonitor
 import com.qrf.app.data.db.CallEntryEntity
 import com.qrf.app.data.db.CallLogEntity
@@ -104,7 +105,9 @@ private data class EntryFeedback(
 @Composable
 fun CallsScreen(
     viewModel: CallsViewModel,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    healthStatus: HealthStatus? = null,
+    onRefreshHealth: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -222,6 +225,12 @@ fun CallsScreen(
         hasSendSms = granted || hasPermission(context, Manifest.permission.SEND_SMS)
     }
 
+    val callRoleLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        onRefreshHealth()
+    }
+
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
@@ -229,6 +238,41 @@ fun CallsScreen(
         contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        if (healthStatus != null && !healthStatus.callScreeningHeld) {
+            item {
+                QrfCard(
+                    containerColor = QrfColors.AccentWarningMuted,
+                    borderColor = QrfColors.AccentWarning.copy(alpha = 0.5f)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Call screening is not active",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = QrfColors.AccentWarning
+                        )
+                        Text(
+                            text = "Set QRF as your Call Screening app so unknown, allowlisted, and blocked callers can be screened automatically.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = QrfColors.TextPrimary
+                        )
+                        Button(
+                            onClick = {
+                                val intent = NotificationHealthMonitor.requestCallScreeningRoleIntent(context)
+                                    ?: NotificationHealthMonitor.appDetailsSettingsIntent(context)
+                                runCatching { callRoleLauncher.launch(intent) }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = QrfColors.AccentPrimary,
+                                contentColor = QrfColors.Background
+                            )
+                        ) {
+                            Text("Set QRF as Call Screening App")
+                        }
+                    }
+                }
+            }
+        }
+
         item {
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),

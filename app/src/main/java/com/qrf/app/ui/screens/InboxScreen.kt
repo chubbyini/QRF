@@ -43,6 +43,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.qrf.app.capture.HealthStatus
+import com.qrf.app.capture.NotificationHealthMonitor
+import com.qrf.app.capture.QrfNotificationListenerService
 import com.qrf.app.data.db.ConversationSummary
 import com.qrf.app.data.prefs.QrfPreferences
 import com.qrf.app.data.repo.MessageRepository
@@ -83,7 +86,9 @@ fun InboxScreen(
     onOpenThread: (Long) -> Unit,
     modifier: Modifier = Modifier,
     latestSitrep: SitrepSummary? = null,
-    onDismissSitrep: () -> Unit = {}
+    onDismissSitrep: () -> Unit = {},
+    healthStatus: HealthStatus? = null,
+    onRefreshHealth: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext }
@@ -175,6 +180,56 @@ fun InboxScreen(
         }
 
         Spacer(modifier = Modifier.height(12.dp))
+
+        if (healthStatus != null && (!healthStatus.listenerConnected || !healthStatus.listenerBound)) {
+            val needsGrant = !healthStatus.listenerConnected
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp),
+                shape = RoundedCornerShape(10.dp),
+                color = QrfColors.AccentWarningMuted,
+                border = BorderStroke(1.dp, QrfColors.AccentWarning.copy(alpha = 0.45f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = if (needsGrant) {
+                            "Notification access is off"
+                        } else {
+                            "Notification listener paused by OS"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = QrfColors.AccentWarning,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = {
+                            if (needsGrant) {
+                                runCatching {
+                                    context.startActivity(
+                                        NotificationHealthMonitor.notificationListenerSettingsIntent()
+                                    )
+                                }
+                            } else {
+                                QrfNotificationListenerService.requestRebindIfEnabled(appContext)
+                                onRefreshHealth()
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = if (needsGrant) "Grant Notification Access" else "Reconnect Listener",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = QrfColors.AccentPrimary
+                        )
+                    }
+                }
+            }
+        }
 
         statusNotice?.let { notice ->
             Surface(

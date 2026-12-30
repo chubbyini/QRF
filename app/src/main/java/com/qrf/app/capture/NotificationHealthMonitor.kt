@@ -16,7 +16,11 @@ data class HealthStatus(
     val listenerConnected: Boolean,
     val callScreeningHeld: Boolean,
     val batteryExempt: Boolean,
-    val dndAccessGranted: Boolean = false
+    val dndAccessGranted: Boolean = false,
+    val listenerBound: Boolean = false,
+    val keepAliveRunning: Boolean = false,
+    val lastCapturedAtMs: Long? = null,
+    val lastIngestError: String? = null
 ) {
     val allHealthy: Boolean
         get() = listenerConnected && callScreeningHeld && batteryExempt
@@ -30,7 +34,11 @@ class NotificationHealthMonitor internal constructor(
     private val checkListenerConnected: () -> Boolean,
     private val checkCallScreeningHeld: () -> Boolean,
     private val checkBatteryExempt: () -> Boolean,
-    private val checkDndAccessGranted: () -> Boolean = { false }
+    private val checkDndAccessGranted: () -> Boolean = { false },
+    private val checkListenerBound: () -> Boolean = { QrfNotificationListenerService.isListenerBound.value },
+    private val checkKeepAliveRunning: () -> Boolean = { QrfKeepAliveService.isRunning },
+    private val readLastCapturedAtMs: () -> Long? = { QrfNotificationListenerService.lastCapturedAtMs.value },
+    private val readLastIngestError: () -> String? = { QrfNotificationListenerService.lastIngestError.value }
 ) {
     constructor(context: Context) : this(
         checkListenerConnected = { isNotificationListenerEnabled(context.applicationContext) },
@@ -52,7 +60,11 @@ class NotificationHealthMonitor internal constructor(
         listenerConnected = runCatching(checkListenerConnected).getOrDefault(false),
         callScreeningHeld = runCatching(checkCallScreeningHeld).getOrDefault(false),
         batteryExempt = runCatching(checkBatteryExempt).getOrDefault(false),
-        dndAccessGranted = runCatching(checkDndAccessGranted).getOrDefault(false)
+        dndAccessGranted = runCatching(checkDndAccessGranted).getOrDefault(false),
+        listenerBound = runCatching(checkListenerBound).getOrDefault(false),
+        keepAliveRunning = runCatching(checkKeepAliveRunning).getOrDefault(false),
+        lastCapturedAtMs = runCatching(readLastCapturedAtMs).getOrNull(),
+        lastIngestError = runCatching(readLastIngestError).getOrNull()
     )
 
     companion object {
@@ -99,6 +111,17 @@ class NotificationHealthMonitor internal constructor(
 
         fun batteryOptimizationSettingsIntent(): Intent =
             Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+
+        fun requestBatteryExemptionIntent(context: Context): Intent {
+            val direct = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                data = Uri.parse("package:${context.packageName}")
+            }
+            return if (direct.resolveActivity(context.packageManager) != null) {
+                direct
+            } else {
+                batteryOptimizationSettingsIntent()
+            }
+        }
 
         fun isDndAccessGranted(context: Context): Boolean {
             val notificationManager = context.getSystemService(NotificationManager::class.java) ?: return false

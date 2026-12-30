@@ -11,6 +11,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -165,4 +166,27 @@ class QrfNotificationListenerServiceTest {
             // Reused sbn.key can now be screened again.
             assertTrue(activeKeys.add("reused-wa-key"))
         }
+
+    @Test
+    fun `telemetry state tracks listener binding, capture timestamp, and non-PII ingest error`() {
+        QrfNotificationListenerService.resetTelemetryForTest()
+
+        assertFalse(QrfNotificationListenerService.isListenerBound.value)
+        assertNull(QrfNotificationListenerService.lastCapturedAtMs.value)
+        assertNull(QrfNotificationListenerService.lastIngestError.value)
+
+        QrfNotificationListenerService.recordListenerConnected()
+        assertTrue(QrfNotificationListenerService.isListenerBound.value)
+
+        QrfNotificationListenerService.recordIngestFailure(IllegalStateException("sensitive message body"))
+        assertEquals("IllegalStateException", QrfNotificationListenerService.lastIngestError.value)
+        assertNull(QrfNotificationListenerService.lastCapturedAtMs.value)
+
+        QrfNotificationListenerService.recordIngestSuccess(9_876_543L)
+        assertEquals(9_876_543L, QrfNotificationListenerService.lastCapturedAtMs.value)
+        assertNull(QrfNotificationListenerService.lastIngestError.value)
+
+        QrfNotificationListenerService.recordListenerDisconnected()
+        assertFalse(QrfNotificationListenerService.isListenerBound.value)
+    }
 }

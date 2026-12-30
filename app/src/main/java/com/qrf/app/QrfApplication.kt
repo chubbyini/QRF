@@ -2,6 +2,8 @@ package com.qrf.app
 
 import android.app.Application
 import android.os.UserManager
+import com.qrf.app.capture.QrfKeepAliveService
+import com.qrf.app.capture.QrfNotificationListenerService
 import com.qrf.app.data.worker.RetentionPruneWorker
 import com.qrf.app.data.worker.SitrepWorker
 import kotlinx.coroutines.launch
@@ -23,6 +25,13 @@ class QrfApplication : Application() {
             }
         }
         container.alertNotifier.ensureChannels()
+        if (!QrfNotificationListenerService.isListenerBound.value) {
+            QrfNotificationListenerService.requestRebindIfEnabled(this)
+        }
+        QrfKeepAliveService.syncServiceState(
+            this,
+            container.preferences.settings.value.backgroundKeepAliveEnabled
+        )
         RetentionPruneWorker.scheduleDaily(this)
         SitrepWorker.scheduleDaily(this, container.preferences.sitrepTime, replaceExisting = false)
     }
