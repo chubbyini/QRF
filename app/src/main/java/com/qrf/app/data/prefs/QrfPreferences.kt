@@ -58,6 +58,7 @@ data class QrfSettings(
     val edgePanelVerticalFraction: Float = QrfPreferences.DEFAULT_EDGE_PANEL_VERTICAL_FRACTION,
     val whatsappCallScreeningEnabled: Boolean = true,
     val whatsappCallDeclineByDefault: Boolean = false,
+    val whatsappCallAutoReplyEnabled: Boolean = false,
     val backgroundKeepAliveEnabled: Boolean = true,
     val defaultCountryCode: String = "",
     val lastBackupExportAtMs: Long = 0L,
@@ -217,6 +218,12 @@ class QrfPreferences internal constructor(
             it.copy(whatsappCallDeclineByDefault = value)
         }
 
+    var whatsappCallAutoReplyEnabled: Boolean
+        get() = _settings.value.whatsappCallAutoReplyEnabled
+        set(value) = updateSettings(mapOf(KEY_WHATSAPP_CALL_AUTO_REPLY_ENABLED to value.toString())) {
+            it.copy(whatsappCallAutoReplyEnabled = value)
+        }
+
     var backgroundKeepAliveEnabled: Boolean
         get() = _settings.value.backgroundKeepAliveEnabled
         set(value) = updateSettings(mapOf(KEY_BACKGROUND_KEEP_ALIVE_ENABLED to value.toString())) {
@@ -299,6 +306,7 @@ class QrfPreferences internal constructor(
                 KEY_EDGE_PANEL_VERTICAL_FRACTION to normalized.edgePanelVerticalFraction.toString(),
                 KEY_WHATSAPP_CALL_SCREENING_ENABLED to normalized.whatsappCallScreeningEnabled.toString(),
                 KEY_WHATSAPP_CALL_DECLINE_BY_DEFAULT to normalized.whatsappCallDeclineByDefault.toString(),
+                KEY_WHATSAPP_CALL_AUTO_REPLY_ENABLED to normalized.whatsappCallAutoReplyEnabled.toString(),
                 KEY_BACKGROUND_KEEP_ALIVE_ENABLED to normalized.backgroundKeepAliveEnabled.toString(),
                 KEY_DEFAULT_COUNTRY_CODE to normalized.defaultCountryCode,
                 KEY_LAST_BACKUP_EXPORT_AT_MS to normalized.lastBackupExportAtMs.toString(),
@@ -337,6 +345,7 @@ class QrfPreferences internal constructor(
             ).coerceIn(0f, 1f),
             whatsappCallScreeningEnabled = readBoolean(KEY_WHATSAPP_CALL_SCREENING_ENABLED, true),
             whatsappCallDeclineByDefault = readBoolean(KEY_WHATSAPP_CALL_DECLINE_BY_DEFAULT, false),
+            whatsappCallAutoReplyEnabled = readBoolean(KEY_WHATSAPP_CALL_AUTO_REPLY_ENABLED, false),
             backgroundKeepAliveEnabled = readBoolean(KEY_BACKGROUND_KEEP_ALIVE_ENABLED, true),
             defaultCountryCode = readString(KEY_DEFAULT_COUNTRY_CODE)
                 ?.let(CountryCodeResolver::normalizeOverrideInput)
@@ -416,6 +425,7 @@ class QrfPreferences internal constructor(
         private const val KEY_EDGE_PANEL_VERTICAL_FRACTION = "edge_panel_vertical_fraction"
         private const val KEY_WHATSAPP_CALL_SCREENING_ENABLED = "whatsapp_call_screening_enabled"
         private const val KEY_WHATSAPP_CALL_DECLINE_BY_DEFAULT = "whatsapp_call_decline_by_default"
+        private const val KEY_WHATSAPP_CALL_AUTO_REPLY_ENABLED = "whatsapp_call_auto_reply_enabled"
         private const val KEY_BACKGROUND_KEEP_ALIVE_ENABLED = "background_keep_alive_enabled"
         private const val KEY_DEFAULT_COUNTRY_CODE = "default_country_code"
         private const val KEY_LAST_BACKUP_EXPORT_AT_MS = "last_backup_export_at_ms"

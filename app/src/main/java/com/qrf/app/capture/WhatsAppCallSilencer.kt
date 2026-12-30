@@ -177,7 +177,10 @@ class WhatsAppCallSilencer internal constructor(
                 } else {
                     null
                 }
-                val changedRingerMode = if (changedRingVolume != null) {
+                val changedRingerMode = if (
+                    previousRingerMode != RINGER_MODE_SILENT &&
+                    controller.setRingerMode(RINGER_MODE_SILENT)
+                ) {
                     previousRingerMode
                 } else {
                     null

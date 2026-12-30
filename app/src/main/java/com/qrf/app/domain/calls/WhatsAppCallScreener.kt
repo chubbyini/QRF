@@ -67,7 +67,7 @@ object WhatsAppCallScreener {
         }
     }
 
-    private fun matchesEntry(
+    internal fun matchesEntry(
         call: DetectedWhatsAppCall,
         entry: CallRuleEntry,
         defaultCountryCode: String

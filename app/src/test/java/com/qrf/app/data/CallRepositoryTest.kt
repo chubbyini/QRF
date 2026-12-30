@@ -377,6 +377,49 @@ class CallRepositoryTest {
             assertEquals("wa:0:+447700900123", persistence.logs.last().normalizedNumber)
         }
 
+    @Test
+    fun `screenAndLogWhatsAppCallWithOutcome enforces auto-reply toggle, blocklist, non-blank template, and 30m cooldown`() =
+        runTest {
+            preferences.callMode = CallMode.ALLOW_LIST_ONLY
+            preferences.whatsappCallScreeningEnabled = true
+            preferences.whatsappCallDeclineByDefault = false
+            preferences.whatsappCallAutoReplyEnabled = true
+            preferences.autoSmsConfig = AutoSmsConfig(
+                enabled = false,
+                template = "In a meeting, will call back.",
+                cooldownMinutes = 30
+            )
+
+            val caller = WhatsAppCallDetector.detect(
+                WhatsAppCallInput("com.whatsapp", 0, "call", "+2348012345678", "Incoming voice call")
+            )!!
+
+            // 1. Silenced non-blocked caller triggers auto-reply.
+            val first = repository.screenAndLogWhatsAppCallWithOutcome(caller, nowMs)
+            assertEquals(CallDecision.SILENCED, first.decision)
+            assertTrue(first.shouldAutoReply)
+            assertEquals("In a meeting, will call back.", first.replyTemplate)
+            repository.markWhatsAppAutoReplySent(first.logId)
+            assertTrue(persistence.logs.single { it.id == first.logId }.autoSmsSent)
+
+            // 2. Second call within 30 minutes is suppressed by cooldown.
+            val withinCooldown = repository.screenAndLogWhatsAppCallWithOutcome(caller, nowMs + 29 * 60_000L)
+            assertFalse(withinCooldown.shouldAutoReply)
+
+            // 3. Call after 30 minutes triggers auto-reply again.
+            val afterCooldown = repository.screenAndLogWhatsAppCallWithOutcome(caller, nowMs + 30 * 60_000L)
+            assertTrue(afterCooldown.shouldAutoReply)
+
+            // 4. Blocked caller never triggers auto-reply.
+            repository.addEntry("+2348099999999", "Spammer", CallListType.BLOCK, rejectInsteadOfSilence = true)
+            val blockedCaller = WhatsAppCallDetector.detect(
+                WhatsAppCallInput("com.whatsapp", 0, "call", "Spammer", "Incoming voice call")
+            )!!
+            val blockedOutcome = repository.screenAndLogWhatsAppCallWithOutcome(blockedCaller, nowMs + 31 * 60_000L)
+            assertEquals(CallDecision.REJECTED, blockedOutcome.decision)
+            assertFalse(blockedOutcome.shouldAutoReply)
+        }
+
     private class FakeCallPersistence : CallPersistence {
         private var nextEntryId = 1L
         private var nextLogId = 1L

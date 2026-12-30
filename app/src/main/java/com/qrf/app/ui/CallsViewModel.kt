@@ -23,6 +23,7 @@ data class CallsUiState(
     val defaultRejectInsteadOfSilence: Boolean = false,
     val whatsappCallScreeningEnabled: Boolean = true,
     val whatsappCallDeclineByDefault: Boolean = false,
+    val whatsappCallAutoReplyEnabled: Boolean = false,
     val repeatConfig: RepeatCallerConfig = RepeatCallerConfig(),
     val autoSmsConfig: AutoSmsConfig = AutoSmsConfig(
         enabled = false,
@@ -80,6 +81,7 @@ class CallsViewModel(
             defaultRejectInsteadOfSilence = settings.rejectInsteadOfSilenceDefault,
             whatsappCallScreeningEnabled = settings.whatsappCallScreeningEnabled,
             whatsappCallDeclineByDefault = settings.whatsappCallDeclineByDefault,
+            whatsappCallAutoReplyEnabled = settings.whatsappCallAutoReplyEnabled,
             repeatConfig = settings.repeatCallerConfig,
             autoSmsConfig = settings.autoSmsConfig,
             allowEntries = entries.filter { it.listType == CallListType.ALLOW },
@@ -99,6 +101,7 @@ class CallsViewModel(
             defaultRejectInsteadOfSilence = preferences.settings.value.rejectInsteadOfSilenceDefault,
             whatsappCallScreeningEnabled = preferences.settings.value.whatsappCallScreeningEnabled,
             whatsappCallDeclineByDefault = preferences.settings.value.whatsappCallDeclineByDefault,
+            whatsappCallAutoReplyEnabled = preferences.settings.value.whatsappCallAutoReplyEnabled,
             repeatConfig = preferences.settings.value.repeatCallerConfig,
             autoSmsConfig = preferences.settings.value.autoSmsConfig,
             configuredCountryCode = preferences.settings.value.defaultCountryCode,
@@ -124,6 +127,10 @@ class CallsViewModel(
 
     fun setWhatsappCallDeclineByDefault(decline: Boolean) {
         preferences.whatsappCallDeclineByDefault = decline
+    }
+
+    fun setWhatsAppCallAutoReplyEnabled(enabled: Boolean) {
+        preferences.whatsappCallAutoReplyEnabled = enabled
     }
 
     fun setDefaultCountryCode(raw: String): Boolean {
