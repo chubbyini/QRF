@@ -55,7 +55,8 @@ object WhatsAppCallDetector {
 
     private val DECLINE_ACTION_KEYWORDS = setOf("decline", "reject", "dismiss")
     private val ANSWER_ACTION_KEYWORDS = setOf("answer", "accept")
-    private val ONGOING_ACTION_KEYWORDS = setOf("hang up", "end call", "mute", "speaker")
+    private val ONGOING_ACTION_KEYWORDS = setOf("hang up", "end call")
+    private val MESSAGE_ACTION_KEYWORDS = setOf("reply", "mark as read")
 
     private val ONGOING_COPY_MARKERS = listOf(
         "ongoing voice call",
@@ -97,10 +98,12 @@ object WhatsAppCallDetector {
 
     fun isOngoingCall(input: WhatsAppCallInput): Boolean {
         if (input.packageName !in SUPPORTED_PACKAGES || input.isGroupSummary) return false
+        val normalizedActions = input.actionLabels.map { it.trim().lowercase(Locale.ROOT) }
+        if (isLikelyChatMessage(input, normalizedActions)) return false
+
         val bodyCopy = bodyCopyLowercase(input)
         if (ONGOING_COPY_MARKERS.any { bodyCopy.contains(it) }) return true
 
-        val normalizedActions = input.actionLabels.map { it.trim().lowercase(Locale.ROOT) }
         val hasAnswerAction = normalizedActions.any { matchesActionKeyword(it, ANSWER_ACTION_KEYWORDS) }
         val hasOngoingAction = normalizedActions.any { matchesActionKeyword(it, ONGOING_ACTION_KEYWORDS) }
         return hasOngoingAction && !hasAnswerAction
@@ -112,11 +115,12 @@ object WhatsAppCallDetector {
     ): DetectedWhatsAppCall? {
         if (input.packageName !in SUPPORTED_PACKAGES || input.isGroupSummary) return null
 
+        val normalizedActions = input.actionLabels.map { it.trim().lowercase(Locale.ROOT) }
+        if (isLikelyChatMessage(input, normalizedActions)) return null
+
         val bodyCopy = bodyCopyLowercase(input)
 
         if (IGNORED_COPY_MARKERS.any { bodyCopy.contains(it) }) return null
-
-        val normalizedActions = input.actionLabels.map { it.trim().lowercase(Locale.ROOT) }
         val declineIndex = normalizedActions.indexOfFirst { label ->
             matchesActionKeyword(label, DECLINE_ACTION_KEYWORDS)
         }.takeIf { it >= 0 }
@@ -158,6 +162,17 @@ object WhatsAppCallDetector {
 
     internal fun normalizeDisplayName(raw: String): String =
         raw.trim().replace(WHITESPACE_REGEX, " ").lowercase(Locale.ROOT)
+
+    private fun isLikelyChatMessage(
+        input: WhatsAppCallInput,
+        normalizedActions: List<String>
+    ): Boolean {
+        if (input.category?.trim().equals("msg", ignoreCase = true)) return true
+        if (normalizedActions.any { matchesActionKeyword(it, MESSAGE_ACTION_KEYWORDS) }) return true
+        val normalizedChannelId = input.channelId?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        return normalizedChannelId.startsWith("individual_chat_") ||
+            normalizedChannelId.startsWith("group_chat_")
+    }
 
     private fun bodyCopyLowercase(input: WhatsAppCallInput): String = buildString {
         input.text?.let { append(it).append(' ') }

@@ -97,6 +97,57 @@ class QrfNotificationListenerServiceTest {
         assertFalse(chatSkip)
         assertTrue(activeKeys.contains("wa-key-3"))
         assertEquals(listOf("wa-key-1", "wa-key-2"), endedKeys)
+
+        // Chat notifications with Mute action (including deleted messages or call-like text) must NOT be skipped.
+        val chatInputsWithMute = listOf(
+            WhatsAppCallInput(
+                packageName = "com.whatsapp",
+                profileId = 0,
+                category = "msg",
+                title = "Ada Obi",
+                text = "On my way",
+                actionLabels = listOf("Reply", "Mark as read", "Mute"),
+                channelId = "individual_chat_1"
+            ),
+            WhatsAppCallInput(
+                packageName = "com.whatsapp",
+                profileId = 0,
+                category = "msg",
+                title = "Ada Obi",
+                text = "This message was deleted",
+                actionLabels = listOf("Reply", "Mark as read", "Mute"),
+                channelId = "group_chat_1"
+            ),
+            WhatsAppCallInput(
+                packageName = "com.whatsapp",
+                profileId = 0,
+                category = "msg",
+                title = "Ada Obi",
+                text = "Incoming voice call later?",
+                actionLabels = listOf("Reply", "Mark as read", "Mute")
+            ),
+            WhatsAppCallInput(
+                packageName = "com.whatsapp",
+                profileId = 0,
+                category = null,
+                title = "Ada Obi",
+                text = "Ongoing call",
+                actionLabels = listOf("Reply", "Mark as read", "Mute")
+            )
+        )
+        chatInputsWithMute.forEachIndexed { index, input ->
+            assertFalse(
+                "Chat input #$index must not be skipped as an ongoing call",
+                QrfNotificationListenerService.handleNonIncomingWhatsAppNotification(
+                    sbnKey = "wa-chat-mute-$index",
+                    input = input,
+                    activeCallKeys = activeKeys,
+                    onCallEnded = { endedKeys += it }
+                )
+            )
+        }
+        assertTrue(activeKeys.contains("wa-key-3"))
+        assertEquals(listOf("wa-key-1", "wa-key-2"), endedKeys)
     }
 
     @Test

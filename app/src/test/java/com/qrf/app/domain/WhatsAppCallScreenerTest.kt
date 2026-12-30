@@ -535,4 +535,89 @@ class WhatsAppCallScreenerTest {
             )
         )
     }
+
+    @Test
+    fun `chat messages with Mute action or call-like text are never treated as calls`() {
+        val chatInputs = listOf(
+            WhatsAppCallInput(
+                packageName = "com.whatsapp",
+                profileId = 0,
+                category = "msg",
+                title = "Ada Obi",
+                text = "See you at 5pm",
+                actionLabels = listOf("Reply", "Mark as read", "Mute"),
+                channelId = "individual_chat_1"
+            ),
+            WhatsAppCallInput(
+                packageName = "com.whatsapp",
+                profileId = 0,
+                category = "msg",
+                title = "Ada Obi",
+                text = "This message was deleted",
+                actionLabels = listOf("Reply", "Mark as read", "Mute"),
+                channelId = "group_chat_2"
+            ),
+            WhatsAppCallInput(
+                packageName = "com.whatsapp",
+                profileId = 0,
+                category = "msg",
+                title = "Ada Obi",
+                text = "Incoming voice call later?",
+                actionLabels = listOf("Reply", "Mark as read", "Mute")
+            ),
+            WhatsAppCallInput(
+                packageName = "com.whatsapp",
+                profileId = 0,
+                category = null,
+                title = "Ada Obi",
+                text = "Ongoing call",
+                actionLabels = listOf("Reply", "Mark as read", "Mute")
+            )
+        )
+
+        chatInputs.forEach { input ->
+            assertNull(WhatsAppCallDetector.detect(input))
+            assertFalse(WhatsAppCallDetector.isOngoingCall(input))
+        }
+
+        // Mute action alone (without Hang up / End call) is not an ongoing call.
+        assertFalse(
+            WhatsAppCallDetector.isOngoingCall(
+                WhatsAppCallInput(
+                    packageName = "com.whatsapp",
+                    profileId = 0,
+                    category = null,
+                    title = "Ada Obi",
+                    text = "Hello",
+                    actionLabels = listOf("Mute")
+                )
+            )
+        )
+
+        // Real ongoing call still detected as ongoing and ignored by detect().
+        val ongoingWithMuteAndSpeaker = WhatsAppCallInput(
+            packageName = "com.whatsapp",
+            profileId = 0,
+            category = "call",
+            title = "Ada Obi",
+            text = "00:42",
+            actionLabels = listOf("Hang up", "Mute", "Speaker")
+        )
+        assertTrue(WhatsAppCallDetector.isOngoingCall(ongoingWithMuteAndSpeaker))
+        assertNull(WhatsAppCallDetector.detect(ongoingWithMuteAndSpeaker))
+
+        // Real incoming call via VoIP channel with Decline/Answer still detected.
+        val incomingVoip = WhatsAppCallDetector.detect(
+            WhatsAppCallInput(
+                packageName = "com.whatsapp",
+                profileId = 0,
+                category = null,
+                title = "Ada Obi",
+                text = "Ringing",
+                actionLabels = listOf("Decline", "Answer"),
+                channelId = "voip_notification_8"
+            )
+        )
+        assertNotNull(incomingVoip)
+    }
 }
