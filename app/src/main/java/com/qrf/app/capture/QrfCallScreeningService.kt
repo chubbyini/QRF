@@ -1,6 +1,5 @@
 package com.qrf.app.capture
 
-import android.content.pm.ApplicationInfo
 import android.telecom.Call
 import android.telecom.CallScreeningService
 import android.telecom.TelecomManager
@@ -18,13 +17,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Fail-open cellular call screening service.
- * Guarantees `respondToCall` fires exactly once within `< 200 ms`; on any timeout
+ * Guarantees `respondToCall` fires exactly once within `2,500 ms`; on any timeout
  * or error the call rings normally (`FAIL_OPEN`) and no Auto-SMS is dispatched.
  */
 class QrfCallScreeningService : CallScreeningService() {
-
-    private val isDebuggable: Boolean
-        get() = ((applicationInfo?.flags ?: 0) and ApplicationInfo.FLAG_DEBUGGABLE) != 0
 
     override fun onScreenCall(callDetails: Call.Details) {
         if (callDetails.callDirection == Call.Details.DIRECTION_OUTGOING) {
@@ -86,9 +82,7 @@ class QrfCallScreeningService : CallScreeningService() {
                         throw ce
                     } catch (e: Exception) {
                         cleanupPostScreenFailure(callRepository, outcome, logged)
-                        if (isDebuggable) {
-                            Log.w(TAG, "Post-screen logging/SMS failed: ${e.javaClass.simpleName}")
-                        }
+                        Log.w(TAG, "Post-screen logging/SMS failed: ${e.javaClass.simpleName}")
                     }
                 }
             },
@@ -98,9 +92,8 @@ class QrfCallScreeningService : CallScreeningService() {
                 }
             },
             onFailOpen = { err ->
-                if (isDebuggable && err != null) {
-                    Log.w(TAG, "Call screening failed open: ${err.javaClass.simpleName}")
-                }
+                val reason = err?.javaClass?.simpleName ?: "Timeout"
+                Log.w(TAG, "Call screening failed open: $reason")
                 container.backgroundScope.launch {
                     runCatching {
                         container.callRepository.recordFailOpenCall(
@@ -167,7 +160,7 @@ class QrfCallScreeningService : CallScreeningService() {
         .build()
 
     companion object {
-        const val SCREEN_TIMEOUT_MS = 180L
+        const val SCREEN_TIMEOUT_MS = 2_500L
         private const val TAG = "QrfCallScreening"
 
         /**

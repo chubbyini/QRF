@@ -81,3 +81,17 @@ _Pending physical device connection._
   - `android.permission.READ_PHONE_STATE`: absent (`False`)
 - **Live Galaxy J8 (`346a9711`) Upgrade Verification:**
   - `adb devices -l` returned no connected devices (`List of devices attached` empty). In-place `adb -s 346a9711 install -r` upgrade and live launch verification pending physical USB connection.
+
+
+## QRF v1.1.1 Release Build & Verification (30 December 2026)
+- **Version:** `versionCode = 3`, `versionName = "1.1.1"` (`minSdk = 29`, `targetSdk = 35`)
+- **Gradle Verification:** `.\gradlew.bat --no-daemon testDebugUnitTest compileDebugAndroidTestKotlin assembleRelease` exited `0` (`182` unit tests across `25` suites, `0` failures, `0` errors, `0` skipped).
+- **Signed Release APK (`app\build\outputs\apk\release\app-release.apk`):**
+  - **Size:** `13930563` bytes
+  - **SHA-256:** `B5816FCFD116BB02D9F8AA12E72D54825DD76EFDBDBE8D464651ADA402A67B01`
+  - **`apksigner verify --verbose`:** `Verifies` (APK Signature Scheme v2: `true`, Number of signers: `1`)
+- **ABI & Manifest Verification:**
+  - Native libs (`lib/`): `lib/arm64-v8a/libandroidx.graphics.path.so`, `lib/arm64-v8a/libsqlcipher.so`, `lib/armeabi-v7a/libandroidx.graphics.path.so`, `lib/armeabi-v7a/libsqlcipher.so` (zero `x86` / `x86_64`).
+  - Merged release manifest (`app\build\intermediates\merged_manifest\release\processReleaseMainManifest\AndroidManifest.xml`): `android.permission.INTERNET` absent, `android.permission.READ_PHONE_STATE` absent.
+- **Galaxy J8 (`346a9711`) Status:**
+  - `adb devices -l` returned no connected devices (`List of devices attached` empty). Live `adb -s 346a9711 install -r` upgrade and `dumpsys` check pending physical USB connection.

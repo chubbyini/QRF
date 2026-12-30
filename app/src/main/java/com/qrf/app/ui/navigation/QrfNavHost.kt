@@ -68,6 +68,7 @@ fun QrfNavHost(
 
     val dbVersion by container.databaseVersion.collectAsState()
     val latestSitrep by container.sitrepStore.latest.collectAsState()
+    val healthStatus by container.notificationHealthMonitor.status.collectAsState()
     val context = LocalContext.current
 
     LaunchedEffect(dbVersion) {
@@ -194,9 +195,15 @@ fun QrfNavHost(
                         mutationScope = container.backgroundScope,
                         onOpenThread = { openConversationId = it },
                         latestSitrep = latestSitrep,
-                        onDismissSitrep = { container.sitrepStore.clear() }
+                        onDismissSitrep = { container.sitrepStore.clear() },
+                        healthStatus = healthStatus,
+                        onRefreshHealth = { container.notificationHealthMonitor.refresh() }
                     )
-                    QrfTab.CALLS -> CallsScreen(viewModel = callsViewModel)
+                    QrfTab.CALLS -> CallsScreen(
+                        viewModel = callsViewModel,
+                        healthStatus = healthStatus,
+                        onRefreshHealth = { container.notificationHealthMonitor.refresh() }
+                    )
                     QrfTab.DELETED -> DeletedScreen(
                         repository = container.messageRepository,
                         onOpenThread = { openConversationId = it }

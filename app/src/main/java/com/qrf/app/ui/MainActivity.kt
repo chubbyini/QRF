@@ -14,6 +14,8 @@ import androidx.compose.runtime.setValue
 import androidx.fragment.app.FragmentActivity
 import com.qrf.app.QrfApplication
 import com.qrf.app.capture.QrfAlertNotifier
+import com.qrf.app.capture.QrfKeepAliveService
+import com.qrf.app.capture.QrfNotificationListenerService
 import com.qrf.app.ui.edge.LazyEdgePanelService
 import com.qrf.app.ui.lock.AppLockGate
 import com.qrf.app.ui.lock.AppLockPolicy
@@ -95,7 +97,15 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
-        (application as? QrfApplication)?.container?.notificationHealthMonitor?.refresh()
+        val container = (application as? QrfApplication)?.container ?: return
+        if (!QrfNotificationListenerService.isListenerBound.value) {
+            QrfNotificationListenerService.requestRebindIfEnabled(this)
+        }
+        QrfKeepAliveService.syncServiceState(
+            this,
+            container.preferences.settings.value.backgroundKeepAliveEnabled
+        )
+        container.notificationHealthMonitor.refresh()
     }
 
     override fun onStop() {

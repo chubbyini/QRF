@@ -21,7 +21,7 @@ data class CallsUiState(
     val callMode: CallMode = CallMode.ALLOW_LIST_ONLY,
     val allowAllSavedContacts: Boolean = false,
     val defaultRejectInsteadOfSilence: Boolean = false,
-    val whatsappCallScreeningEnabled: Boolean = false,
+    val whatsappCallScreeningEnabled: Boolean = true,
     val whatsappCallDeclineByDefault: Boolean = false,
     val repeatConfig: RepeatCallerConfig = RepeatCallerConfig(),
     val autoSmsConfig: AutoSmsConfig = AutoSmsConfig(

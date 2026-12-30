@@ -114,6 +114,7 @@ class EncryptedBackupCodecTest {
             edgePanelVerticalFraction = 0.72f,
             whatsappCallScreeningEnabled = true,
             whatsappCallDeclineByDefault = true,
+            backgroundKeepAliveEnabled = false,
             defaultCountryCode = "+44",
             lastBackupExportAtMs = 1_700_000_123_456L,
             lastBackupReminderAtMs = 1_700_000_654_321L
@@ -130,15 +131,16 @@ class EncryptedBackupCodecTest {
     }
 
     @Test
-    fun `backup preferences codec decodes legacy v1 json without whatsapp call fields using false defaults`() {
+    fun `backup preferences codec decodes legacy v1 json without whatsapp call or keep-alive fields using v1_1_1 defaults`() {
         val legacyV1Json = """{"version":1,"focusMode":"WORK_ONLY","callMode":"ALLOW_LIST_ONLY","appLockEnabled":false,"flagSecureEnabled":true,"retentionDays":30,"dismissOriginalsGlobal":false,"allowAllSavedContacts":false,"rejectInsteadOfSilenceDefault":false,"repeatCallerEnabled":true,"repeatCallerThreshold":5,"repeatCallerWindowMinutes":15,"autoSmsEnabled":false,"autoSmsTemplate":"Busy","autoSmsCooldownMinutes":30,"sitrepTime":"20:00","pinHash":null,"edgePanelEnabled":false,"edgePanelOnRight":true,"edgePanelVerticalFraction":0.35}"""
 
         val decoded = BackupPreferencesCodec.decode(legacyV1Json)
         assertTrue(decoded.isSuccess)
         val settings = decoded.getOrThrow()
         assertEquals(FocusMode.WORK_ONLY, settings.focusMode)
-        assertFalse(settings.whatsappCallScreeningEnabled)
+        assertTrue(settings.whatsappCallScreeningEnabled)
         assertFalse(settings.whatsappCallDeclineByDefault)
+        assertTrue(settings.backgroundKeepAliveEnabled)
         assertEquals("", settings.defaultCountryCode)
         assertEquals(0L, settings.lastBackupExportAtMs)
         assertEquals(0L, settings.lastBackupReminderAtMs)

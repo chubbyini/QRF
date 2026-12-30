@@ -2,6 +2,7 @@ package com.qrf.app.capture
 
 import android.app.Notification
 import android.app.Person
+import android.content.ComponentName
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.os.Build
@@ -26,6 +27,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -57,12 +61,30 @@ class QrfNotificationListenerService : NotificationListenerService() {
 
     override fun onListenerConnected() {
         super.onListenerConnected()
-        (application as? QrfApplication)?.container?.whatsAppCallSilencer
-            ?.setOnKeysExpiredListener(onWhatsAppKeysExpired)
+        recordListenerConnected(this)
+        val container = (application as? QrfApplication)?.container
+        container?.whatsAppCallSilencer?.setOnKeysExpiredListener(onWhatsAppKeysExpired)
+        if (container != null) {
+            QrfKeepAliveService.syncServiceState(
+                applicationContext,
+                container.preferences.settings.value.backgroundKeepAliveEnabled
+            )
+            if (getSystemService(UserManager::class.java)?.isUserUnlocked != false) {
+                serviceScope.launch {
+                    runCatching { container.callRepository.refreshSnapshot() }
+                }
+            }
+            val currentActive = runCatching { activeNotifications }.getOrNull()
+            currentActive?.forEach { sbn ->
+                onNotificationPosted(sbn)
+            }
+        }
     }
 
     override fun onListenerDisconnected() {
+        recordListenerDisconnected(this)
         clearAllActiveWhatsAppCalls()
+        requestRebindIfEnabled(this)
         super.onListenerDisconnected()
     }
 
@@ -168,13 +190,18 @@ class QrfNotificationListenerService : NotificationListenerService() {
                             sourceBadge = outcome.vipSourceBadge
                         )
                     }
-                    if (outcome.insertedCount > 0 && !container.preferences.settings.value.appLockEnabled) {
-                        SojournerWidgetProvider.refreshAll(applicationContext)
+                    if (outcome.insertedCount > 0) {
+                        recordIngestSuccess(System.currentTimeMillis())
+                        if (!container.preferences.settings.value.appLockEnabled) {
+                            SojournerWidgetProvider.refreshAll(applicationContext)
+                        }
                     }
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
+                recordIngestFailure(e)
+                Log.e(TAG, "Ingest failed: ${e.javaClass.simpleName}")
                 if (isDebuggable) {
                     Log.w(TAG, "Failed to ingest notification pkg=${input.packageName}", e)
                 }
@@ -203,6 +230,7 @@ class QrfNotificationListenerService : NotificationListenerService() {
     }
 
     override fun onDestroy() {
+        recordListenerDisconnected(this)
         clearAllActiveWhatsAppCalls()
         (application as? QrfApplication)?.container?.whatsAppCallSilencer
             ?.clearOnKeysExpiredListener(onWhatsAppKeysExpired)
@@ -324,6 +352,55 @@ class QrfNotificationListenerService : NotificationListenerService() {
 
     companion object {
         const val TAG = "QrfListener"
+
+        @Volatile
+        private var boundInstance: QrfNotificationListenerService? = null
+
+        private val _isListenerBound = MutableStateFlow(false)
+        val isListenerBound: StateFlow<Boolean> = _isListenerBound.asStateFlow()
+
+        private val _lastCapturedAtMs = MutableStateFlow<Long?>(null)
+        val lastCapturedAtMs: StateFlow<Long?> = _lastCapturedAtMs.asStateFlow()
+
+        private val _lastIngestError = MutableStateFlow<String?>(null)
+        val lastIngestError: StateFlow<String?> = _lastIngestError.asStateFlow()
+
+        internal fun recordListenerConnected(instance: QrfNotificationListenerService? = null) {
+            boundInstance = instance
+            _isListenerBound.value = true
+        }
+
+        internal fun recordListenerDisconnected(instance: QrfNotificationListenerService? = null) {
+            if (instance == null || boundInstance === instance) {
+                boundInstance = null
+                _isListenerBound.value = false
+            }
+        }
+
+        internal fun recordIngestSuccess(timestampMs: Long) {
+            _lastCapturedAtMs.value = timestampMs
+            _lastIngestError.value = null
+        }
+
+        internal fun recordIngestFailure(error: Throwable) {
+            _lastIngestError.value = error.javaClass.simpleName.ifBlank { "Exception" }
+        }
+
+        internal fun resetTelemetryForTest() {
+            boundInstance = null
+            _isListenerBound.value = false
+            _lastCapturedAtMs.value = null
+            _lastIngestError.value = null
+        }
+
+        fun requestRebindIfEnabled(context: Context) {
+            val appContext = context.applicationContext
+            if (NotificationHealthMonitor.isNotificationListenerEnabled(appContext)) {
+                runCatching {
+                    requestRebind(ComponentName(appContext, QrfNotificationListenerService::class.java))
+                }
+            }
+        }
 
         internal fun handleNotificationRemoved(reason: Int): Boolean =
             DeletionDetector.shouldIgnoreRemovalReason(reason)
