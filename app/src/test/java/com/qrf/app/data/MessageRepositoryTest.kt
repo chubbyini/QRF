@@ -678,6 +678,49 @@ class MessageRepositoryTest {
         assertFalse(notifyingRepo.setSourceAccountCapture(sourceAccountId = 999L, enabled = false, wipeHistory = false))
     }
 
+    @Test
+    fun `bundle shrinkage marks oldest deleted message and clearActiveBundle prevents false deletion after swipe`() = runTest {
+        val sbnKey = "0|com.whatsapp|1|chat@s.whatsapp.net|100"
+        val firstBundle = NotificationInput(
+            packageName = "com.whatsapp",
+            profileId = 0,
+            postTime = 1_700_000_001_000L,
+            isGroupSummary = false,
+            title = "Project",
+            text = null,
+            conversationTitle = "Project",
+            messages = listOf(
+                StyleMessage("Ada", "Oldest secret", 1_700_000_000_000L),
+                StyleMessage("Ben", "Kept message", 1_700_000_001_000L)
+            ),
+            extras = mapOf("sbnTag" to "chat@s.whatsapp.net", "key" to sbnKey)
+        )
+        val firstOutcome = repository.ingestNotification(firstBundle)
+        assertEquals(2, firstOutcome.insertedCount)
+
+        // Reposted bundle drops the oldest message while keeping the newer one
+        val shrunkBundle = firstBundle.copy(
+            postTime = 1_700_000_002_000L,
+            messages = listOf(StyleMessage("Ben", "Kept message", 1_700_000_001_000L))
+        )
+        val secondOutcome = repository.ingestNotification(shrunkBundle)
+        assertEquals(1, secondOutcome.deletedCount)
+        assertTrue(persistence.messages.first { it.text == "Oldest secret" }.deletedAt != null)
+        assertEquals(null, persistence.messages.first { it.text == "Kept message" }.deletedAt)
+
+        // Now user swipes/reads notification -> clearActiveBundle clears tracked bundle
+        repository.clearActiveBundle(sbnKey)
+
+        // Later a new single-message bundle arrives for another message; Kept message must NOT be marked deleted
+        val laterBundle = firstBundle.copy(
+            postTime = 1_700_000_005_000L,
+            messages = listOf(StyleMessage("Ada", "Fresh message", 1_700_000_005_000L))
+        )
+        val thirdOutcome = repository.ingestNotification(laterBundle)
+        assertEquals(0, thirdOutcome.deletedCount)
+        assertEquals(null, persistence.messages.first { it.text == "Kept message" }.deletedAt)
+    }
+
     private class InMemoryKeyValueStore : KeyValueStore {
         private val data = mutableMapOf<String, String>()
         override fun getString(key: String): String? = data[key]

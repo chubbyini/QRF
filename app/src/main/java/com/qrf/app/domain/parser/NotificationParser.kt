@@ -42,15 +42,19 @@ internal object NotificationParseSupport {
         "message deleted",
         "this message was removed"
     )
+    private val TRAILING_MESSAGE_COUNT_REGEX =
+        Regex("\\s*\\(\\d+\\s+(?:new\\s+)?messages?\\)$", RegexOption.IGNORE_CASE)
+    private val INVISIBLE_CHARS_REGEX = Regex("[\\p{Cf}\\p{Cc}]")
 
     fun extractMessages(
         input: NotificationInput,
-        isDeletion: (String) -> Boolean
+        isDeletion: (String) -> Boolean,
+        useSbnTagFallback: Boolean = false
     ): List<ParsedMessage> {
         if (input.isGroupSummary) return emptyList()
 
         val threadTitle = resolveThreadTitle(input)
-        val threadKey = resolveThreadKey(input, threadTitle)
+        val threadKey = resolveThreadKey(input, threadTitle, useSbnTagFallback)
 
         if (input.messages.isNotEmpty()) {
             return input.messages.mapNotNull { styleMsg ->
@@ -74,7 +78,22 @@ internal object NotificationParseSupport {
         val fallbackText = input.text?.trim().orEmpty()
         if (fallbackText.isEmpty()) return emptyList()
 
-        val sender = resolveFallbackSender(input, threadTitle)
+        val defaultSender = resolveFallbackSender(input, threadTitle)
+        var sender = defaultSender
+        var isDeletionMarker = isDeletion(fallbackText)
+        if (!isDeletionMarker) {
+            val colonIndex = fallbackText.lastIndexOf(':')
+            if (colonIndex > 0) {
+                val prefix = fallbackText.substring(0, colonIndex)
+                    .replace(INVISIBLE_CHARS_REGEX, "")
+                    .trim()
+                val afterColon = fallbackText.substring(colonIndex + 1).trim()
+                if (isPlausibleSenderPrefix(prefix) && isDeletion(afterColon)) {
+                    isDeletionMarker = true
+                    sender = prefix
+                }
+            }
+        }
         return listOf(
             ParsedMessage(
                 threadKey = threadKey,
@@ -82,41 +101,54 @@ internal object NotificationParseSupport {
                 sender = sender,
                 text = fallbackText,
                 sentAt = input.postTime,
-                isDeletionMarker = isDeletion(fallbackText)
+                isDeletionMarker = isDeletionMarker
             )
         )
     }
 
     fun isStandardDeletionPlaceholder(text: String): Boolean {
-        val normalized = text
-            .trim()
-            .dropWhile { !it.isLetterOrDigit() }
-            .trimEnd('.', '!', ' ')
-            .lowercase(Locale.ROOT)
-        return normalized in DELETION_PHRASES
+        val stripped = text.replace(INVISIBLE_CHARS_REGEX, "").trim()
+        return normalizeDeletionPhrase(stripped) in DELETION_PHRASES
     }
 
+    private fun isPlausibleSenderPrefix(prefix: String): Boolean =
+        prefix.isNotEmpty() && prefix.none { it == '.' || it == '!' || it == '?' || it == '\n' || it == '\r' }
+
+    private fun normalizeDeletionPhrase(raw: String): String =
+        raw.trim()
+            .dropWhile { !it.isLetterOrDigit() }
+            .dropLastWhile { !it.isLetterOrDigit() }
+            .lowercase(Locale.ROOT)
+
     private fun resolveThreadTitle(input: NotificationInput): String {
-        return input.conversationTitle?.trim()?.takeIf { it.isNotEmpty() }
+        val raw = input.conversationTitle?.trim()?.takeIf { it.isNotEmpty() }
             ?: input.title?.trim()?.takeIf { it.isNotEmpty() }
             ?: input.messages.lastOrNull()?.sender?.trim()?.takeIf { it.isNotEmpty() }
             ?: input.packageName
+        return raw.replace(TRAILING_MESSAGE_COUNT_REGEX, "").trim().ifEmpty { raw }
     }
 
-    private fun resolveThreadKey(input: NotificationInput, threadTitle: String): String {
+    private fun resolveThreadKey(
+        input: NotificationInput,
+        threadTitle: String,
+        useSbnTagFallback: Boolean
+    ): String {
         val explicitKey = input.extras["threadKey"]?.trim()?.takeIf { it.isNotEmpty() }
             ?: input.extras["shortcutId"]?.trim()?.takeIf { it.isNotEmpty() }
             ?: input.extras["conversationId"]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: input.extras["sbnTag"]?.trim()?.takeIf { useSbnTagFallback && it.isNotEmpty() }
         return explicitKey ?: threadTitle.lowercase(Locale.ROOT)
     }
 
     private fun resolveFallbackSender(input: NotificationInput, threadTitle: String): String {
-        val title = input.title?.trim().orEmpty()
-        val conversationTitle = input.conversationTitle?.trim().orEmpty()
-        if (conversationTitle.isNotEmpty() && title.startsWith("$conversationTitle:")) {
-            val extracted = title.removePrefix("$conversationTitle:").trim()
+        val cleanTitle = input.title?.trim().orEmpty()
+            .replace(TRAILING_MESSAGE_COUNT_REGEX, "").trim()
+        val cleanConversationTitle = input.conversationTitle?.trim().orEmpty()
+            .replace(TRAILING_MESSAGE_COUNT_REGEX, "").trim()
+        if (cleanConversationTitle.isNotEmpty() && cleanTitle.startsWith("$cleanConversationTitle:")) {
+            val extracted = cleanTitle.removePrefix("$cleanConversationTitle:").trim()
             if (extracted.isNotEmpty()) return extracted
         }
-        return title.ifEmpty { threadTitle }
+        return cleanTitle.ifEmpty { threadTitle }
     }
 }

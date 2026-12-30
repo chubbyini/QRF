@@ -329,6 +329,26 @@ class MessageRepository internal constructor(
             size > MAX_PROCESSED_DELETION_MARKERS
     }
 
+    private val activeBundleLock = Any()
+    private val activeBundleFingerprints = object : LinkedHashMap<Pair<Long, String>, Set<String>>(
+        MAX_ACTIVE_BUNDLES,
+        0.75f,
+        true
+    ) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<Pair<Long, String>, Set<String>>?
+        ): Boolean = size > MAX_ACTIVE_BUNDLES
+    }
+    private val sbnKeyToBundleKeys = object : LinkedHashMap<String, MutableSet<Pair<Long, String>>>(
+        MAX_ACTIVE_BUNDLES,
+        0.75f,
+        true
+    ) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, MutableSet<Pair<Long, String>>>?
+        ): Boolean = size > MAX_ACTIVE_BUNDLES
+    }
+
     suspend fun ingestNotification(input: NotificationInput): IngestOutcome {
         val settings = preferences.settings.value
         val existingAccount = persistence.getSourceAccount(input.packageName, input.profileId)
@@ -362,9 +382,12 @@ class MessageRepository internal constructor(
         val (defaultLabel, defaultBadge) = defaultSourceAccountMeta(input.packageName, input.profileId)
         val nowMs = clockMs()
         val newlyProcessedDeletionMarkers = LinkedHashSet<String>()
+        val pendingBundleUpdates = LinkedHashMap<Pair<Long, String>, Set<String>>()
+        val sbnKey = input.extras["key"]?.trim()?.takeIf { it.isNotEmpty() }
 
         val outcome = persistence.inTransaction {
             newlyProcessedDeletionMarkers.clear()
+            pendingBundleUpdates.clear()
             val accountEntity = existingAccount ?: persistence.upsertSourceAccountAndGet(
                 packageName = input.packageName,
                 profileId = input.profileId,
@@ -423,6 +446,11 @@ class MessageRepository internal constructor(
                 }
 
                 val existingConv = persistence.getConversation(account.id, threadKey)
+                val previousBundleFingerprints = if (input.messages.isNotEmpty()) {
+                    getActiveBundleFingerprints(account.id, threadKey)
+                } else {
+                    emptySet()
+                }
                 if (existingConv != null && effectiveParsed.isNotEmpty()) {
                     val activeSnapshots = persistence.getRecentActiveMessages(
                         conversationId = existingConv.id,
@@ -438,7 +466,8 @@ class MessageRepository internal constructor(
                     val retracted = DeletionDetector.detectRetractedFingerprints(
                         input = input,
                         parsed = effectiveParsed,
-                        activeThreadMessages = activeSnapshots
+                        activeThreadMessages = activeSnapshots,
+                        previousBundleFingerprints = previousBundleFingerprints
                     )
                     if (retracted.isNotEmpty()) {
                         deletedCount += persistence.markMessagesDeleted(retracted, nowMs)
@@ -446,6 +475,17 @@ class MessageRepository internal constructor(
                 }
 
                 val deliverableMessages = effectiveParsed.filterNot { it.isDeletionMarker }
+                if (input.messages.isNotEmpty() && deliverableMessages.isNotEmpty()) {
+                    pendingBundleUpdates[account.id to threadKey] = deliverableMessages.mapTo(LinkedHashSet()) { parsed ->
+                        MessageFingerprinter.fingerprint(
+                            sourceAccountId = account.id,
+                            threadKey = parsed.threadKey,
+                            sender = parsed.sender,
+                            text = parsed.text,
+                            sentAt = parsed.sentAt
+                        )
+                    }
+                }
                 if (deliverableMessages.isEmpty()) {
                     continue
                 }
@@ -551,7 +591,46 @@ class MessageRepository internal constructor(
             )
         }
         recordProcessedDeletionMarkers(newlyProcessedDeletionMarkers)
+        recordActiveBundles(sbnKey, pendingBundleUpdates)
         return outcome
+    }
+
+    fun clearActiveBundle(sbnKey: String) {
+        val trimmed = sbnKey.trim()
+        if (trimmed.isEmpty()) return
+        synchronized(activeBundleLock) {
+            val keys = sbnKeyToBundleKeys.remove(trimmed) ?: return
+            for (bundleKey in keys) {
+                activeBundleFingerprints.remove(bundleKey)
+            }
+        }
+    }
+
+    private fun getActiveBundleFingerprints(sourceAccountId: Long, threadKey: String): Set<String> =
+        synchronized(activeBundleLock) {
+            activeBundleFingerprints[sourceAccountId to threadKey] ?: emptySet()
+        }
+
+    private fun recordActiveBundles(
+        sbnKey: String?,
+        updates: Map<Pair<Long, String>, Set<String>>
+    ) {
+        if (updates.isEmpty()) return
+        synchronized(activeBundleLock) {
+            for ((bundleKey, fingerprints) in updates) {
+                activeBundleFingerprints[bundleKey] = fingerprints
+                if (sbnKey != null) {
+                    val iterator = sbnKeyToBundleKeys.entries.iterator()
+                    while (iterator.hasNext()) {
+                        val entry = iterator.next()
+                        if (entry.key != sbnKey && entry.value.remove(bundleKey) && entry.value.isEmpty()) {
+                            iterator.remove()
+                        }
+                    }
+                    sbnKeyToBundleKeys.getOrPut(sbnKey) { LinkedHashSet() }.add(bundleKey)
+                }
+            }
+        }
     }
 
     private fun isDeletionMarkerProcessed(fingerprint: String): Boolean =
@@ -838,6 +917,7 @@ class MessageRepository internal constructor(
         const val PKG_SLACK = "com.Slack"
         private const val RECENT_ACTIVE_MESSAGE_LIMIT = 50
         private const val MAX_PROCESSED_DELETION_MARKERS = 1_000
+        private const val MAX_ACTIVE_BUNDLES = 256
 
         internal fun defaultSourceAccountMeta(packageName: String, profileId: Int): Pair<String, String> =
             when (packageName) {

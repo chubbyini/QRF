@@ -288,4 +288,62 @@ class ParserAndTriagePrimitivesTest {
             )
         )
     }
+
+    @Test
+    fun `whatsapp strips trailing message-count suffixes and uses sbnTag fallback for threadKey`() {
+        val groupedTitle = NotificationInput(
+            packageName = "com.whatsapp",
+            profileId = 0,
+            postTime = 1700000030000L,
+            isGroupSummary = false,
+            title = "Ops Team (2 messages)",
+            text = "Deploy done",
+            conversationTitle = "Ops Team (8 new messages)",
+            messages = emptyList(),
+            extras = mapOf("sbnTag" to "12345@g.us")
+        )
+        val parsedWa = ParserRegistry.parse(groupedTitle)
+        assertEquals(1, parsedWa.size)
+        assertEquals("Ops Team", parsedWa[0].threadTitle)
+        assertEquals("12345@g.us", parsedWa[0].threadKey)
+
+        // Non-WhatsApp parser does not use sbnTag fallback
+        val slackInput = groupedTitle.copy(
+            packageName = "com.Slack",
+            title = "eng-ops (1 message)",
+            conversationTitle = "eng-ops (1 message)"
+        )
+        val parsedSlack = ParserRegistry.parse(slackInput)
+        assertEquals(1, parsedSlack.size)
+        assertEquals("eng-ops", parsedSlack[0].threadTitle)
+        assertEquals("eng-ops", parsedSlack[0].threadKey)
+    }
+
+    @Test
+    fun `whatsapp deletion placeholder handles invisible unicode chars, sender prefix, and emoji`() {
+        val samples = listOf(
+            "\u200EThis message was deleted",
+            "\u200F\uFE0F🚫 This message was deleted.",
+            "Bob: This message was deleted",
+            "Alice: \u200E🚫 You deleted this message!",
+            "Vendor: \"This message was removed\""
+        )
+        for (sample in samples) {
+            val parsed = ParserRegistry.parse(
+                NotificationInput(
+                    packageName = "com.whatsapp",
+                    profileId = 0,
+                    postTime = 1700000040000L,
+                    isGroupSummary = false,
+                    title = "Group",
+                    text = sample,
+                    conversationTitle = "Group",
+                    messages = emptyList(),
+                    extras = mapOf("sbnTag" to "grp@g.us")
+                )
+            )
+            assertEquals("Expected 1 parsed message for '$sample'", 1, parsed.size)
+            assertTrue("Expected deletion marker for '$sample'", parsed[0].isDeletionMarker)
+        }
+    }
 }

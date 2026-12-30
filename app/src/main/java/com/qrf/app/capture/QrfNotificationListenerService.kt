@@ -16,6 +16,7 @@ import com.qrf.app.QrfApplication
 import com.qrf.app.domain.calls.WhatsAppCallDetector
 import com.qrf.app.domain.calls.WhatsAppCallInput
 import com.qrf.app.domain.model.CallDecision
+import com.qrf.app.domain.model.FocusMode
 import com.qrf.app.domain.parser.NotificationInput
 import com.qrf.app.domain.parser.StyleMessage
 import com.qrf.app.domain.triage.DeletionDetector
@@ -25,11 +26,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -46,6 +50,7 @@ class QrfNotificationListenerService : NotificationListenerService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val ingestMutex = Mutex()
     private val activeWhatsAppCallKeys = ConcurrentHashMap.newKeySet<String>()
+    private var focusHintsJob: Job? = null
     private val onWhatsAppKeysExpired: (Set<String>) -> Unit = { expired ->
         activeWhatsAppCallKeys.removeAll(expired)
     }
@@ -65,6 +70,15 @@ class QrfNotificationListenerService : NotificationListenerService() {
         val container = (application as? QrfApplication)?.container
         container?.whatsAppCallSilencer?.setOnKeysExpiredListener(onWhatsAppKeysExpired)
         if (container != null) {
+            focusHintsJob?.cancel()
+            focusHintsJob = serviceScope.launch {
+                container.preferences.settings
+                    .map { it.focusMode }
+                    .distinctUntilChanged()
+                    .collect { focusMode ->
+                        runCatching { requestListenerHints(listenerHintsForFocusMode(focusMode)) }
+                    }
+            }
             QrfKeepAliveService.syncServiceState(
                 applicationContext,
                 container.preferences.settings.value.backgroundKeepAliveEnabled
@@ -82,6 +96,9 @@ class QrfNotificationListenerService : NotificationListenerService() {
     }
 
     override fun onListenerDisconnected() {
+        focusHintsJob?.cancel()
+        focusHintsJob = null
+        runCatching { requestListenerHints(0) }
         recordListenerDisconnected(this)
         clearAllActiveWhatsAppCalls()
         requestRebindIfEnabled(this)
@@ -214,10 +231,20 @@ class QrfNotificationListenerService : NotificationListenerService() {
         rankingMap: RankingMap?,
         reason: Int
     ) {
-        // Restore temporary WhatsApp call mute before ignoring removal reasons (WhatsApp cancels with REASON_APP_CANCEL).
+        // Restore temporary WhatsApp call mute and clear tracked bundle before ignoring removal reasons.
         val removedKey = sbn?.key
-        if (removedKey != null && activeWhatsAppCallKeys.remove(removedKey)) {
-            (application as? QrfApplication)?.container?.whatsAppCallSilencer?.onCallEnded(removedKey)
+        if (removedKey != null) {
+            val container = (application as? QrfApplication)?.container
+            if (activeWhatsAppCallKeys.remove(removedKey)) {
+                container?.whatsAppCallSilencer?.onCallEnded(removedKey)
+            }
+            if (container != null) {
+                serviceScope.launch {
+                    ingestMutex.withLock {
+                        container.messageRepository.clearActiveBundle(removedKey)
+                    }
+                }
+            }
         }
         // Swipe-away, app cancel, and QRF's own Dismiss Originals callbacks never delete or flag saved messages.
         if (handleNotificationRemoved(reason)) return
@@ -230,6 +257,9 @@ class QrfNotificationListenerService : NotificationListenerService() {
     }
 
     override fun onDestroy() {
+        focusHintsJob?.cancel()
+        focusHintsJob = null
+        runCatching { requestListenerHints(0) }
         recordListenerDisconnected(this)
         clearAllActiveWhatsAppCalls()
         (application as? QrfApplication)?.container?.whatsAppCallSilencer
@@ -272,7 +302,8 @@ class QrfNotificationListenerService : NotificationListenerService() {
             subText = extras?.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString(),
             conversationTitle = extras?.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString(),
             actionLabels = actionLabels,
-            isGroupSummary = (notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0
+            isGroupSummary = (notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0,
+            channelId = notification.channelId
         )
     }
 
@@ -301,6 +332,7 @@ class QrfNotificationListenerService : NotificationListenerService() {
                 )
             }
             sbn.key?.takeIf { it.isNotBlank() }?.let { put("key", it) }
+            sbn.tag?.trim()?.takeIf { it.isNotEmpty() }?.let { put("sbnTag", it) }
         }
 
         return NotificationInput(
@@ -401,6 +433,14 @@ class QrfNotificationListenerService : NotificationListenerService() {
                 }
             }
         }
+
+        internal fun listenerHintsForFocusMode(focusMode: FocusMode): Int =
+            when (focusMode) {
+                FocusMode.ALL -> 0
+                FocusMode.WORK_ONLY,
+                FocusMode.URGENT_ONLY,
+                FocusMode.SILENT -> HINT_HOST_DISABLE_NOTIFICATION_EFFECTS
+            }
 
         internal fun handleNotificationRemoved(reason: Int): Boolean =
             DeletionDetector.shouldIgnoreRemovalReason(reason)

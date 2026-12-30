@@ -11,7 +11,8 @@ data class WhatsAppCallInput(
     val subText: String? = null,
     val conversationTitle: String? = null,
     val actionLabels: List<String> = emptyList(),
-    val isGroupSummary: Boolean = false
+    val isGroupSummary: Boolean = false,
+    val channelId: String? = null
 )
 
 data class DetectedWhatsAppCall(
@@ -130,8 +131,11 @@ object WhatsAppCallDetector {
         if (hasOngoingAction && !hasAnswerAction) return null
 
         val isCallCategory = input.category?.trim()?.lowercase(Locale.ROOT) == "call"
+        val normalizedChannelId = input.channelId?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val isVoipChannel = normalizedChannelId.startsWith("voip_notification") ||
+            normalizedChannelId.startsWith("voip_voice_chat_notification")
         val hasIncomingCopy = INCOMING_COPY_MARKERS.any { bodyCopy.contains(it) }
-        val isIncoming = isCallCategory || (hasDeclineAction && hasAnswerAction) || hasIncomingCopy
+        val isIncoming = isCallCategory || isVoipChannel || (hasDeclineAction && hasAnswerAction) || hasIncomingCopy
         if (!isIncoming) return null
 
         val callerTitle = input.title?.trim()?.takeIf { it.isNotEmpty() }

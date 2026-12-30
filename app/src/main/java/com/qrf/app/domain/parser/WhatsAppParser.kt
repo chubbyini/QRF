@@ -11,7 +11,8 @@ object WhatsAppParser : NotificationParser {
     override fun parse(input: NotificationInput): List<ParsedMessage> {
         return NotificationParseSupport.extractMessages(
             input = input,
-            isDeletion = NotificationParseSupport::isStandardDeletionPlaceholder
+            isDeletion = NotificationParseSupport::isStandardDeletionPlaceholder,
+            useSbnTagFallback = true
         )
     }
 }
