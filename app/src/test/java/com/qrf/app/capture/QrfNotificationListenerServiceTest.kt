@@ -216,4 +216,21 @@ class QrfNotificationListenerServiceTest {
         QrfNotificationListenerService.recordListenerDisconnected(secondInstance)
         assertFalse(QrfNotificationListenerService.isListenerBound.value)
     }
+
+    @Test
+    fun `listenerHintsForFocusMode disables notification effects in all focus modes except ALL`() {
+        assertEquals(0, QrfNotificationListenerService.listenerHintsForFocusMode(com.qrf.app.domain.model.FocusMode.ALL))
+        assertEquals(
+            android.service.notification.NotificationListenerService.HINT_HOST_DISABLE_NOTIFICATION_EFFECTS,
+            QrfNotificationListenerService.listenerHintsForFocusMode(com.qrf.app.domain.model.FocusMode.WORK_ONLY)
+        )
+        assertEquals(
+            android.service.notification.NotificationListenerService.HINT_HOST_DISABLE_NOTIFICATION_EFFECTS,
+            QrfNotificationListenerService.listenerHintsForFocusMode(com.qrf.app.domain.model.FocusMode.URGENT_ONLY)
+        )
+        assertEquals(
+            android.service.notification.NotificationListenerService.HINT_HOST_DISABLE_NOTIFICATION_EFFECTS,
+            QrfNotificationListenerService.listenerHintsForFocusMode(com.qrf.app.domain.model.FocusMode.SILENT)
+        )
+    }
 }

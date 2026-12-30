@@ -59,7 +59,8 @@ object DeletionDetector {
     fun detectRetractedFingerprints(
         input: NotificationInput,
         parsed: List<ParsedMessage>,
-        activeThreadMessages: List<ActiveMessageSnapshot>
+        activeThreadMessages: List<ActiveMessageSnapshot>,
+        previousBundleFingerprints: Set<String> = emptySet()
     ): List<String> {
         if (input.isGroupSummary || parsed.isEmpty() || activeThreadMessages.isEmpty()) {
             return emptyList()
@@ -78,16 +79,26 @@ object DeletionDetector {
 
         for (placeholder in deletionPlaceholders) {
             val normalizedPlaceholderSender = normalizeSender(placeholder.sender)
-            val candidate = activeThreadMessages
+            val eligible = activeThreadMessages
                 .asSequence()
                 .filter { it.fingerprint !in retainedFingerprints }
                 .filter { it.fingerprint !in retractedFingerprints }
                 .filter { it.sentAt <= placeholder.sentAt + TIMESTAMP_SKEW_MS }
+
+            val senderMatch = eligible
                 .filter {
                     normalizedPlaceholderSender.isEmpty() ||
                         normalizeSender(it.sender) == normalizedPlaceholderSender
                 }
                 .maxByOrNull { it.sentAt }
+
+            val candidate = senderMatch ?: if (
+                normalizedPlaceholderSender == normalizeSender(placeholder.threadTitle)
+            ) {
+                eligible.maxByOrNull { it.sentAt }
+            } else {
+                null
+            }
 
             if (candidate != null) {
                 retractedFingerprints += candidate.fingerprint
@@ -105,6 +116,22 @@ object DeletionDetector {
                     active.sentAt >= minBundleSentAt
                 ) {
                     retractedFingerprints += active.fingerprint
+                }
+            }
+            if (previousBundleFingerprints.isNotEmpty() &&
+                retainedFingerprints.size < previousBundleFingerprints.size &&
+                previousBundleFingerprints.any { it in retainedFingerprints } &&
+                nonDeletionParsed.size < previousBundleFingerprints.size &&
+                nonDeletionParsed.all { p -> activeThreadMessages.any { matchesActiveMessage(it, p) } }
+            ) {
+                val activeFingerprints = activeThreadMessages.mapTo(HashSet()) { it.fingerprint }
+                for (prevFp in previousBundleFingerprints) {
+                    if (prevFp in activeFingerprints &&
+                        prevFp !in retainedFingerprints &&
+                        prevFp !in retractedFingerprints
+                    ) {
+                        retractedFingerprints += prevFp
+                    }
                 }
             }
         }

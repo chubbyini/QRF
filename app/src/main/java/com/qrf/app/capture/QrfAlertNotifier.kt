@@ -7,12 +7,18 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
 import android.os.Build
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.qrf.app.R
 import com.qrf.app.data.prefs.QrfPreferences
+import com.qrf.app.domain.model.FocusMode
 import com.qrf.app.ui.MainActivity
 
 /**
@@ -70,7 +76,7 @@ class QrfAlertNotifier(
         val (publicTitle, publicBody) = publicCopyForVipAlert()
         val id = VIP_BASE_ID + ((conversationId ?: title.hashCode().toLong()).hashCode() and ID_MASK)
 
-        return post(
+        val posted = post(
             notificationId = id,
             channelId = CHANNEL_VIP_ALERTS,
             priority = NotificationCompat.PRIORITY_HIGH,
@@ -81,6 +87,37 @@ class QrfAlertNotifier(
             publicBody = publicBody,
             conversationId = conversationId
         )
+        if (posted && shouldVibrateDirectly(preferences.settings.value.focusMode)) {
+            vibrateForVipAlert()
+        }
+        return posted
+    }
+
+    private fun vibrateForVipAlert() {
+        runCatching {
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                appContext.getSystemService(VibratorManager::class.java)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                appContext.getSystemService(Vibrator::class.java)
+            }
+            if (vibrator?.hasVibrator() == true) {
+                val effect = VibrationEffect.createWaveform(VIP_VIBRATION_PATTERN, -1)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val attributes = VibrationAttributes.Builder()
+                        .setUsage(VibrationAttributes.USAGE_NOTIFICATION)
+                        .build()
+                    vibrator.vibrate(effect, attributes)
+                } else {
+                    @Suppress("DEPRECATION")
+                    val attributes = AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                        .build()
+                    @Suppress("DEPRECATION")
+                    vibrator.vibrate(effect, attributes)
+                }
+            }
+        }
     }
 
     fun postSnooze(
@@ -320,6 +357,8 @@ class QrfAlertNotifier(
                 publicText = publicText
             )
         }
+
+        fun shouldVibrateDirectly(focusMode: FocusMode): Boolean = focusMode != FocusMode.ALL
 
         fun notificationVisibility(appLockEnabled: Boolean): Int =
             if (appLockEnabled) NotificationCompat.VISIBILITY_PRIVATE else NotificationCompat.VISIBILITY_PUBLIC

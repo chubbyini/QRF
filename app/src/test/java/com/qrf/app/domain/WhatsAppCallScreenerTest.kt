@@ -492,4 +492,47 @@ class WhatsAppCallScreenerTest {
             )
         )
     }
+
+    @Test
+    fun `detects incoming WhatsApp call via VoIP channelId even without call category or standard copy`() {
+        val voipCall = WhatsAppCallDetector.detect(
+            WhatsAppCallInput(
+                packageName = "com.whatsapp",
+                profileId = 0,
+                category = null,
+                title = "Ada Obi",
+                text = "Ringing",
+                channelId = "voip_notification_2"
+            )
+        )
+        assertNotNull(voipCall)
+        assertEquals("Ada Obi", voipCall!!.callerTitle)
+
+        val voiceChatCall = WhatsAppCallDetector.detect(
+            WhatsAppCallInput(
+                packageName = "com.whatsapp.w4b",
+                profileId = 0,
+                category = null,
+                title = "Ops Room",
+                text = "Audio chat",
+                channelId = "VOIP_VOICE_CHAT_NOTIFICATION_1"
+            )
+        )
+        assertNotNull(voiceChatCall)
+        assertEquals("Ops Room", voiceChatCall!!.callerTitle)
+
+        // Missed/ongoing copy is still ignored even on VoIP channels
+        assertNull(
+            WhatsAppCallDetector.detect(
+                WhatsAppCallInput(
+                    packageName = "com.whatsapp",
+                    profileId = 0,
+                    category = null,
+                    title = "Ada Obi",
+                    text = "Missed voice call",
+                    channelId = "voip_notification_2"
+                )
+            )
+        )
+    }
 }
