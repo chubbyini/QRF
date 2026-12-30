@@ -90,6 +90,12 @@ object WhatsAppCallDetector {
 
     fun isSupportedPackage(packageName: String): Boolean = packageName in SUPPORTED_PACKAGES
 
+    fun isVoipChannelId(channelId: String?): Boolean {
+        val normalized = channelId?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        return normalized.startsWith("voip_notification") ||
+            normalized.startsWith("voip_voice_chat_notification")
+    }
+
     fun sourceBadge(packageName: String, profileId: Int): String = when (packageName) {
         PKG_WHATSAPP -> if (profileId == 0) "WA" else "WA Dual"
         PKG_WHATSAPP_BUSINESS -> if (profileId == 0) "WA Biz" else "WA Biz Dual"
@@ -97,23 +103,29 @@ object WhatsAppCallDetector {
     }
 
     fun isOngoingCall(input: WhatsAppCallInput): Boolean {
-        if (input.packageName !in SUPPORTED_PACKAGES || input.isGroupSummary) return false
+        if (input.packageName !in SUPPORTED_PACKAGES) return false
         val normalizedActions = input.actionLabels.map { it.trim().lowercase(Locale.ROOT) }
         if (isLikelyChatMessage(input, normalizedActions)) return false
 
+        val isCallCategory = input.category?.trim()?.lowercase(Locale.ROOT) == "call"
+        val isVoipChannel = isVoipChannelId(input.channelId)
         val bodyCopy = bodyCopyLowercase(input)
-        if (ONGOING_COPY_MARKERS.any { bodyCopy.contains(it) }) return true
-
+        val hasOngoingCopy = ONGOING_COPY_MARKERS.any { bodyCopy.contains(it) }
         val hasAnswerAction = normalizedActions.any { matchesActionKeyword(it, ANSWER_ACTION_KEYWORDS) }
         val hasOngoingAction = normalizedActions.any { matchesActionKeyword(it, ONGOING_ACTION_KEYWORDS) }
-        return hasOngoingAction && !hasAnswerAction
+        val isOngoing = hasOngoingCopy || (hasOngoingAction && !hasAnswerAction)
+
+        if (input.isGroupSummary && !(isCallCategory || isVoipChannel)) {
+            return false
+        }
+        return isOngoing
     }
 
     fun detect(
         input: WhatsAppCallInput,
         defaultCountryCode: String = "+234"
     ): DetectedWhatsAppCall? {
-        if (input.packageName !in SUPPORTED_PACKAGES || input.isGroupSummary) return null
+        if (input.packageName !in SUPPORTED_PACKAGES) return null
 
         val normalizedActions = input.actionLabels.map { it.trim().lowercase(Locale.ROOT) }
         if (isLikelyChatMessage(input, normalizedActions)) return null
@@ -135,9 +147,11 @@ object WhatsAppCallDetector {
         if (hasOngoingAction && !hasAnswerAction) return null
 
         val isCallCategory = input.category?.trim()?.lowercase(Locale.ROOT) == "call"
-        val normalizedChannelId = input.channelId?.trim()?.lowercase(Locale.ROOT).orEmpty()
-        val isVoipChannel = normalizedChannelId.startsWith("voip_notification") ||
-            normalizedChannelId.startsWith("voip_voice_chat_notification")
+        val isVoipChannel = isVoipChannelId(input.channelId)
+        if (input.isGroupSummary && !(isCallCategory || isVoipChannel || (hasDeclineAction && hasAnswerAction))) {
+            return null
+        }
+
         val hasIncomingCopy = INCOMING_COPY_MARKERS.any { bodyCopy.contains(it) }
         val isIncoming = isCallCategory || isVoipChannel || (hasDeclineAction && hasAnswerAction) || hasIncomingCopy
         if (!isIncoming) return null

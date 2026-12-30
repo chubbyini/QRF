@@ -2,6 +2,7 @@ package com.qrf.app.ui.screens
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.ContactsContract
@@ -328,9 +329,12 @@ fun CallsScreen(
             WhatsAppCallScreeningCard(
                 enabled = state.whatsappCallScreeningEnabled,
                 declineByDefault = state.whatsappCallDeclineByDefault,
+                autoReplyEnabled = state.whatsappCallAutoReplyEnabled,
+                cooldownMinutes = state.autoSmsConfig.cooldownMinutes,
                 hasDndAccess = hasDndAccess,
                 onToggleEnabled = viewModel::setWhatsappCallScreeningEnabled,
                 onToggleDeclineByDefault = viewModel::setWhatsappCallDeclineByDefault,
+                onToggleAutoReply = viewModel::setWhatsAppCallAutoReplyEnabled,
                 onOpenDndSettings = {
                     runCatching {
                         context.startActivity(NotificationHealthMonitor.dndAccessSettingsIntent())
@@ -481,7 +485,10 @@ fun CallsScreen(
                 items = state.callLog,
                 key = { it.id }
             ) { entry ->
-                ScreenedCallLogCard(entry = entry)
+                ScreenedCallLogCard(
+                    entry = entry,
+                    replyTemplate = state.autoSmsConfig.template
+                )
             }
         }
     }
@@ -1074,9 +1081,12 @@ private fun AutoSmsCard(
 private fun WhatsAppCallScreeningCard(
     enabled: Boolean,
     declineByDefault: Boolean,
+    autoReplyEnabled: Boolean,
+    cooldownMinutes: Int,
     hasDndAccess: Boolean,
     onToggleEnabled: (Boolean) -> Unit,
     onToggleDeclineByDefault: (Boolean) -> Unit,
+    onToggleAutoReply: (Boolean) -> Unit,
     onOpenDndSettings: () -> Unit
 ) {
     QrfCard {
@@ -1148,6 +1158,35 @@ private fun WhatsAppCallScreeningCard(
                 )
             }
 
+            Spacer(modifier = Modifier.height(10.dp))
+            HorizontalDivider(color = QrfColors.Border)
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Auto-reply on WhatsApp",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = QrfColors.TextPrimary
+                    )
+                    Text(
+                        text = "Replies with your Auto-SMS template when a recent chat notification is available (${cooldownMinutes}m cooldown)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = QrfColors.TextSecondary
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Switch(
+                    checked = autoReplyEnabled,
+                    onCheckedChange = onToggleAutoReply,
+                    colors = callSwitchColors()
+                )
+            }
+
             Spacer(modifier = Modifier.height(8.dp))
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
@@ -1176,12 +1215,16 @@ private fun WhatsAppCallScreeningCard(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ScreenedCallLogCard(entry: CallLogEntity) {
+private fun ScreenedCallLogCard(
+    entry: CallLogEntity,
+    replyTemplate: String
+) {
+    val context = LocalContext.current
     val isWhatsApp = entry.normalizedNumber?.startsWith("wa:") == true
     val waBadge = if (isWhatsApp) entry.rawNumber?.takeIf { it.isNotBlank() } else null
     val waPhone = if (isWhatsApp) {
         entry.normalizedNumber?.substringAfter(':', "")?.substringAfter(':', "")
-            ?.takeIf { it.startsWith("+") && it != entry.contactName }
+            ?.takeIf { it.startsWith("+") }
     } else {
         null
     }
@@ -1191,7 +1234,7 @@ private fun ScreenedCallLogCard(entry: CallLogEntity) {
         ?: entry.rawNumber
         ?: "Private / Unknown"
     val secondaryNumber = when {
-        isWhatsApp -> waPhone
+        isWhatsApp -> waPhone?.takeIf { it != entry.contactName }
         !entry.contactName.isNullOrBlank() -> entry.normalizedNumber ?: entry.rawNumber
         else -> null
     }
@@ -1252,11 +1295,43 @@ private fun ScreenedCallLogCard(entry: CallLogEntity) {
             )
             if (entry.autoSmsSent) {
                 StatusPill(
-                    text = "Auto-SMS",
+                    text = if (isWhatsApp) "WA reply sent" else "Auto-SMS",
                     textColor = QrfColors.AccentPrimary,
                     backgroundColor = QrfColors.AccentPrimaryMuted,
                     borderColor = QrfColors.AccentPrimary.copy(alpha = 0.25f)
                 )
+            }
+            val digits = waPhone?.filter { it.isDigit() }.orEmpty()
+            if (isWhatsApp && digits.isNotEmpty()) {
+                OutlinedButton(
+                    onClick = {
+                        if (digits.isEmpty()) return@OutlinedButton
+                        val uri = if (replyTemplate.isBlank()) {
+                            Uri.parse("https://api.whatsapp.com/send?phone=$digits")
+                        } else {
+                            Uri.parse("https://api.whatsapp.com/send?phone=$digits&text=${Uri.encode(replyTemplate)}")
+                        }
+                        val targetPackage = if (waBadge == "WA Biz" || waBadge == "WA Biz Dual") {
+                            "com.whatsapp.w4b"
+                        } else {
+                            "com.whatsapp"
+                        }
+                        val targetedIntent = Intent(Intent.ACTION_VIEW, uri).setPackage(targetPackage)
+                        runCatching { context.startActivity(targetedIntent) }
+                            .onFailure {
+                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+                            }
+                    },
+                    border = BorderStroke(1.dp, QrfColors.Border),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    modifier = Modifier.height(28.dp)
+                ) {
+                    Text(
+                        text = "Reply on WA",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = QrfColors.AccentPrimary
+                    )
+                }
             }
         }
     }

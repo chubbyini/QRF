@@ -275,6 +275,7 @@ class WhatsAppCallSilencerTest {
             silencer.silenceCall("wa-call-1")
             assertEquals(FakeAudioMuteController.FILTER_ALARMS, controller.interruptionFilter)
             assertEquals(0, controller.ringVolume)
+            assertEquals(FakeAudioMuteController.RINGER_SILENT, controller.ringerMode)
 
             controller.operations.clear()
             silencer.onCallEnded("wa-call-1")
@@ -287,6 +288,42 @@ class WhatsAppCallSilencerTest {
                     "filter:${FakeAudioMuteController.FILTER_ALL}",
                     "volume:7",
                     "ringer:${FakeAudioMuteController.RINGER_NORMAL}"
+                ),
+                controller.operations
+            )
+        }
+
+    @Test
+    fun `DND with RINGER_MODE_VIBRATE sets silent ringer without touching ringVolume and restores vibrate`() =
+        runTest(StandardTestDispatcher()) {
+            val controller = FakeAudioMuteController(
+                dndGranted = true,
+                interruptionFilter = FakeAudioMuteController.FILTER_ALL,
+                ringerMode = FakeAudioMuteController.RINGER_VIBRATE,
+                ringVolume = 5
+            )
+            val silencer = WhatsAppCallSilencer(
+                controller = controller,
+                scope = backgroundScope
+            )
+
+            silencer.silenceCall("wa-dnd-vibrate")
+            assertEquals(FakeAudioMuteController.FILTER_ALARMS, controller.interruptionFilter)
+            assertEquals(FakeAudioMuteController.RINGER_SILENT, controller.ringerMode)
+            assertEquals(5, controller.ringVolume)
+            assertTrue(controller.appliedRingVolumes.isEmpty())
+
+            controller.operations.clear()
+            silencer.onCallEnded("wa-dnd-vibrate")
+            assertFalse(silencer.isMuted)
+            assertEquals(FakeAudioMuteController.FILTER_ALL, controller.interruptionFilter)
+            assertEquals(FakeAudioMuteController.RINGER_VIBRATE, controller.ringerMode)
+            assertEquals(5, controller.ringVolume)
+            assertTrue(controller.appliedRingVolumes.isEmpty())
+            assertEquals(
+                listOf(
+                    "filter:${FakeAudioMuteController.FILTER_ALL}",
+                    "ringer:${FakeAudioMuteController.RINGER_VIBRATE}"
                 ),
                 controller.operations
             )
