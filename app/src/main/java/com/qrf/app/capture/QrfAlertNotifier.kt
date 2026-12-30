@@ -7,7 +7,9 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
 import android.os.Build
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -85,7 +87,7 @@ class QrfAlertNotifier(
             publicBody = publicBody,
             conversationId = conversationId
         )
-        if (posted && preferences.settings.value.focusMode != FocusMode.ALL) {
+        if (posted && shouldVibrateDirectly(preferences.settings.value.focusMode)) {
             vibrateForVipAlert()
         }
         return posted
@@ -100,7 +102,20 @@ class QrfAlertNotifier(
                 appContext.getSystemService(Vibrator::class.java)
             }
             if (vibrator?.hasVibrator() == true) {
-                vibrator.vibrate(VibrationEffect.createWaveform(VIP_VIBRATION_PATTERN, -1))
+                val effect = VibrationEffect.createWaveform(VIP_VIBRATION_PATTERN, -1)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val attributes = VibrationAttributes.Builder()
+                        .setUsage(VibrationAttributes.USAGE_NOTIFICATION)
+                        .build()
+                    vibrator.vibrate(effect, attributes)
+                } else {
+                    @Suppress("DEPRECATION")
+                    val attributes = AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                        .build()
+                    @Suppress("DEPRECATION")
+                    vibrator.vibrate(effect, attributes)
+                }
             }
         }
     }
@@ -342,6 +357,8 @@ class QrfAlertNotifier(
                 publicText = publicText
             )
         }
+
+        fun shouldVibrateDirectly(focusMode: FocusMode): Boolean = focusMode != FocusMode.ALL
 
         fun notificationVisibility(appLockEnabled: Boolean): Int =
             if (appLockEnabled) NotificationCompat.VISIBILITY_PRIVATE else NotificationCompat.VISIBILITY_PUBLIC

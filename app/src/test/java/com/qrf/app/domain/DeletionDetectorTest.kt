@@ -3,6 +3,7 @@ package com.qrf.app.domain
 import com.qrf.app.domain.parser.NotificationInput
 import com.qrf.app.domain.parser.ParsedMessage
 import com.qrf.app.domain.parser.StyleMessage
+import com.qrf.app.domain.parser.WhatsAppParser
 import com.qrf.app.domain.triage.ActiveMessageSnapshot
 import com.qrf.app.domain.triage.DeletionDetector
 import org.junit.Assert.assertEquals
@@ -222,5 +223,110 @@ class DeletionDetectorTest {
             previousBundleFingerprints = setOf("fp_1", "fp_2")
         )
         assertEquals(listOf("fp_1"), retracted)
+    }
+
+    @Test
+    fun `MessagingStyle message containing colon and deletion phrase is not marked as deletion marker`() {
+        val input = NotificationInput(
+            packageName = "com.whatsapp",
+            profileId = 0,
+            postTime = 4000L,
+            isGroupSummary = false,
+            title = "Ada",
+            text = null,
+            conversationTitle = null,
+            messages = listOf(StyleMessage("Ada", "He wrote: This message was deleted", 4000L)),
+            extras = mapOf("threadKey" to "t1")
+        )
+
+        val parsed = WhatsAppParser.parse(input)
+        assertEquals(1, parsed.size)
+        assertFalse(parsed.single().isDeletionMarker)
+        assertEquals("Ada", parsed.single().sender)
+    }
+
+    @Test
+    fun `fallback group deletion placeholder with count suffix attributes deletion to Bob instead of Ada`() {
+        val active = listOf(
+            ActiveMessageSnapshot("fp_ada", "Ada", "Ada message", 1000L),
+            ActiveMessageSnapshot("fp_bob", "Bob", "Bob message", 2000L)
+        )
+        val input = NotificationInput(
+            packageName = "com.whatsapp",
+            profileId = 0,
+            postTime = 3000L,
+            isGroupSummary = false,
+            title = "Project (2 messages)",
+            text = "Bob: This message was deleted",
+            conversationTitle = "Project (2 messages)",
+            messages = emptyList(),
+            extras = mapOf("threadKey" to "t1")
+        )
+
+        val parsed = WhatsAppParser.parse(input)
+        assertEquals(1, parsed.size)
+        assertTrue(parsed.single().isDeletionMarker)
+        assertEquals("Bob", parsed.single().sender)
+        assertEquals("Project", parsed.single().threadTitle)
+
+        val retracted = DeletionDetector.detectRetractedFingerprints(input, parsed, active)
+        assertEquals(listOf("fp_bob"), retracted)
+    }
+
+    @Test
+    fun `equal-size and shrinking rolling window shifts with new messages do not retract M1`() {
+        val activeEqual = listOf(
+            ActiveMessageSnapshot("fp_1", "Ada", "M1", 1000L),
+            ActiveMessageSnapshot("fp_2", "Ada", "M2", 2000L)
+        )
+        val equalShiftInput = NotificationInput(
+            packageName = "com.whatsapp",
+            profileId = 0,
+            postTime = 3000L,
+            isGroupSummary = false,
+            title = "Ada",
+            text = null,
+            conversationTitle = null,
+            messages = listOf(
+                StyleMessage("Ada", "M2", 2000L),
+                StyleMessage("Ada", "M3", 3000L)
+            ),
+            extras = mapOf("threadKey" to "t1")
+        )
+        val equalShiftParsed = listOf(
+            ParsedMessage("t1", "Ada", "Ada", "M2", 2000L, isDeletionMarker = false),
+            ParsedMessage("t1", "Ada", "Ada", "M3", 3000L, isDeletionMarker = false)
+        )
+        val equalRetracted = DeletionDetector.detectRetractedFingerprints(
+            input = equalShiftInput,
+            parsed = equalShiftParsed,
+            activeThreadMessages = activeEqual,
+            previousBundleFingerprints = setOf("fp_1", "fp_2")
+        )
+        assertFalse("fp_1" in equalRetracted)
+
+        val activeShrinking = listOf(
+            ActiveMessageSnapshot("fp_1", "Ada", "M1", 1000L),
+            ActiveMessageSnapshot("fp_2", "Ada", "M2", 2000L),
+            ActiveMessageSnapshot("fp_3", "Ada", "M3", 3000L)
+        )
+        val shrinkingShiftInput = equalShiftInput.copy(
+            postTime = 4000L,
+            messages = listOf(
+                StyleMessage("Ada", "M2", 2000L),
+                StyleMessage("Ada", "M4", 4000L)
+            )
+        )
+        val shrinkingShiftParsed = listOf(
+            ParsedMessage("t1", "Ada", "Ada", "M2", 2000L, isDeletionMarker = false),
+            ParsedMessage("t1", "Ada", "Ada", "M4", 4000L, isDeletionMarker = false)
+        )
+        val shrinkingRetracted = DeletionDetector.detectRetractedFingerprints(
+            input = shrinkingShiftInput,
+            parsed = shrinkingShiftParsed,
+            activeThreadMessages = activeShrinking,
+            previousBundleFingerprints = setOf("fp_1", "fp_2", "fp_3")
+        )
+        assertFalse("fp_1" in shrinkingRetracted)
     }
 }

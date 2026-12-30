@@ -3,6 +3,7 @@ package com.qrf.app.capture
 import android.app.NotificationManager
 import androidx.core.app.NotificationCompat
 import com.qrf.app.R
+import com.qrf.app.domain.model.FocusMode
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -64,5 +65,13 @@ class QrfAlertNotifierTest {
         assertFalse(keepAliveSpec.enableVibration)
         assertFalse(keepAliveSpec.enableSound)
         assertFalse(keepAliveSpec.showBadge)
+    }
+
+    @Test
+    fun `shouldVibrateDirectly returns false for ALL and true for restricted focus modes`() {
+        assertFalse(QrfAlertNotifier.shouldVibrateDirectly(FocusMode.ALL))
+        assertTrue(QrfAlertNotifier.shouldVibrateDirectly(FocusMode.WORK_ONLY))
+        assertTrue(QrfAlertNotifier.shouldVibrateDirectly(FocusMode.URGENT_ONLY))
+        assertTrue(QrfAlertNotifier.shouldVibrateDirectly(FocusMode.SILENT))
     }
 }

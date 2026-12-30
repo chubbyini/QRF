@@ -121,7 +121,8 @@ object DeletionDetector {
             if (previousBundleFingerprints.isNotEmpty() &&
                 retainedFingerprints.size < previousBundleFingerprints.size &&
                 previousBundleFingerprints.any { it in retainedFingerprints } &&
-                nonDeletionParsed.size < previousBundleFingerprints.size
+                nonDeletionParsed.size < previousBundleFingerprints.size &&
+                nonDeletionParsed.all { p -> activeThreadMessages.any { matchesActiveMessage(it, p) } }
             ) {
                 val activeFingerprints = activeThreadMessages.mapTo(HashSet()) { it.fingerprint }
                 for (prevFp in previousBundleFingerprints) {

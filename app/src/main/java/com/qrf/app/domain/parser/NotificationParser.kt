@@ -78,7 +78,22 @@ internal object NotificationParseSupport {
         val fallbackText = input.text?.trim().orEmpty()
         if (fallbackText.isEmpty()) return emptyList()
 
-        val sender = resolveFallbackSender(input, threadTitle)
+        val defaultSender = resolveFallbackSender(input, threadTitle)
+        var sender = defaultSender
+        var isDeletionMarker = isDeletion(fallbackText)
+        if (!isDeletionMarker) {
+            val colonIndex = fallbackText.lastIndexOf(':')
+            if (colonIndex > 0) {
+                val prefix = fallbackText.substring(0, colonIndex)
+                    .replace(INVISIBLE_CHARS_REGEX, "")
+                    .trim()
+                val afterColon = fallbackText.substring(colonIndex + 1).trim()
+                if (isPlausibleSenderPrefix(prefix) && isDeletion(afterColon)) {
+                    isDeletionMarker = true
+                    sender = prefix
+                }
+            }
+        }
         return listOf(
             ParsedMessage(
                 threadKey = threadKey,
@@ -86,21 +101,18 @@ internal object NotificationParseSupport {
                 sender = sender,
                 text = fallbackText,
                 sentAt = input.postTime,
-                isDeletionMarker = isDeletion(fallbackText)
+                isDeletionMarker = isDeletionMarker
             )
         )
     }
 
     fun isStandardDeletionPlaceholder(text: String): Boolean {
         val stripped = text.replace(INVISIBLE_CHARS_REGEX, "").trim()
-        if (normalizeDeletionPhrase(stripped) in DELETION_PHRASES) return true
-        val colonIndex = stripped.indexOf(':')
-        if (colonIndex >= 0) {
-            val afterColon = stripped.substring(colonIndex + 1)
-            if (normalizeDeletionPhrase(afterColon) in DELETION_PHRASES) return true
-        }
-        return false
+        return normalizeDeletionPhrase(stripped) in DELETION_PHRASES
     }
+
+    private fun isPlausibleSenderPrefix(prefix: String): Boolean =
+        prefix.isNotEmpty() && prefix.none { it == '.' || it == '!' || it == '?' || it == '\n' || it == '\r' }
 
     private fun normalizeDeletionPhrase(raw: String): String =
         raw.trim()
@@ -129,13 +141,14 @@ internal object NotificationParseSupport {
     }
 
     private fun resolveFallbackSender(input: NotificationInput, threadTitle: String): String {
-        val title = input.title?.trim().orEmpty()
-        val conversationTitle = input.conversationTitle?.trim().orEmpty()
-        if (conversationTitle.isNotEmpty() && title.startsWith("$conversationTitle:")) {
-            val extracted = title.removePrefix("$conversationTitle:").trim()
+        val cleanTitle = input.title?.trim().orEmpty()
+            .replace(TRAILING_MESSAGE_COUNT_REGEX, "").trim()
+        val cleanConversationTitle = input.conversationTitle?.trim().orEmpty()
+            .replace(TRAILING_MESSAGE_COUNT_REGEX, "").trim()
+        if (cleanConversationTitle.isNotEmpty() && cleanTitle.startsWith("$cleanConversationTitle:")) {
+            val extracted = cleanTitle.removePrefix("$cleanConversationTitle:").trim()
             if (extracted.isNotEmpty()) return extracted
         }
-        val cleanedTitle = title.replace(TRAILING_MESSAGE_COUNT_REGEX, "").trim()
-        return cleanedTitle.ifEmpty { threadTitle }
+        return cleanTitle.ifEmpty { threadTitle }
     }
 }

@@ -620,6 +620,13 @@ class MessageRepository internal constructor(
             for ((bundleKey, fingerprints) in updates) {
                 activeBundleFingerprints[bundleKey] = fingerprints
                 if (sbnKey != null) {
+                    val iterator = sbnKeyToBundleKeys.entries.iterator()
+                    while (iterator.hasNext()) {
+                        val entry = iterator.next()
+                        if (entry.key != sbnKey && entry.value.remove(bundleKey) && entry.value.isEmpty()) {
+                            iterator.remove()
+                        }
+                    }
                     sbnKeyToBundleKeys.getOrPut(sbnKey) { LinkedHashSet() }.add(bundleKey)
                 }
             }

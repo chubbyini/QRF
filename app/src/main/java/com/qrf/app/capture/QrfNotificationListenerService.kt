@@ -238,7 +238,13 @@ class QrfNotificationListenerService : NotificationListenerService() {
             if (activeWhatsAppCallKeys.remove(removedKey)) {
                 container?.whatsAppCallSilencer?.onCallEnded(removedKey)
             }
-            container?.messageRepository?.clearActiveBundle(removedKey)
+            if (container != null) {
+                serviceScope.launch {
+                    ingestMutex.withLock {
+                        container.messageRepository.clearActiveBundle(removedKey)
+                    }
+                }
+            }
         }
         // Swipe-away, app cancel, and QRF's own Dismiss Originals callbacks never delete or flag saved messages.
         if (handleNotificationRemoved(reason)) return
